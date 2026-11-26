@@ -10,11 +10,14 @@ import br.gov.go.saude.fhir.safira.cli.Cli.Resultado;
 import br.gov.go.saude.fhir.safira.simulador.SafiraSimulacaoAutoConfiguration;
 import br.gov.go.saude.truststore.icpbrasil.config.TrustStoreAutoConfiguration;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.DisabledOnOs;
+import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.File;
 import java.net.InetAddress;
 import java.net.ServerSocket;
+import java.net.Socket;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -41,6 +44,29 @@ class ServidorOpcoesTest {
                     .contains("A porta " + ocupada.getLocalPort() + " já está em uso");
             assertThat(diretorio.resolve("icpbrasil").resolve("servidor.properties")).doesNotExist();
         }
+    }
+
+    @Test
+    void shouldRefusePortBoundByAnotherSocket() throws Exception {
+        try (ServerSocket ocupada = new ServerSocket(0, 0, InetAddress.getLoopbackAddress())) {
+            assertThatThrownBy(() -> GerenciadorDoServidor.exigirPortaLivre(ocupada.getLocalPort()))
+                    .isInstanceOf(FalhaDeUso.class).hasMessageContaining("já está em uso");
+        }
+    }
+
+    @Test
+    @DisabledOnOs(OS.WINDOWS)
+    void shouldAcceptPortWithServerSideConnectionInTimeWait() throws Exception {
+        int porta;
+        try (ServerSocket servidor = new ServerSocket(0, 0, InetAddress.getLoopbackAddress());
+             Socket cliente = new Socket(InetAddress.getLoopbackAddress(), servidor.getLocalPort())) {
+            porta = servidor.getLocalPort();
+            // quem fecha primeiro fica em TIME_WAIT: aqui o lado servidor, preso à porta ouvida
+            servidor.accept().close();
+            assertThat(cliente.getInputStream().read()).isEqualTo(-1);
+        }
+
+        GerenciadorDoServidor.exigirPortaLivre(porta);
     }
 
     @Test

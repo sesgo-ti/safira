@@ -48,6 +48,7 @@ final class GerenciadorDoServidor {
     private static final Duration TIMEOUT_FORCADO = Duration.ofSeconds(10);
     private static final Duration ESPERA_DO_INICIO = Duration.ofSeconds(2);
     private static final String PREFIXO_DO_ERRO = "Erro: ";
+    private static final boolean WINDOWS = System.getProperty("os.name", "").startsWith("Windows");
 
     /** Falha com o código de saída da CLI. */
     static final class FalhaDoServidor extends RuntimeException {
@@ -245,9 +246,14 @@ final class GerenciadorDoServidor {
         }
     }
 
-    private static void exigirPortaLivre(int porta) {
+    /**
+     * Recusa a porta já ligada em loopback. Fora do Windows o teste usa {@code SO_REUSEADDR}, como o Tomcat
+     * do filho: uma conexão antiga em TIME_WAIT não impede a partida. No Windows a mesma opção deixaria ligar
+     * por cima de uma porta realmente em uso, por isso fica desligada.
+     */
+    static void exigirPortaLivre(int porta) {
         try (ServerSocket teste = new ServerSocket()) {
-            teste.setReuseAddress(false);
+            teste.setReuseAddress(!WINDOWS);
             teste.bind(new InetSocketAddress(InetAddress.getByName(ExecucaoDoServidor.LOOPBACK), porta));
         } catch (IOException e) {
             throw new FalhaDeUso("A porta " + porta + " já está em uso em " + ExecucaoDoServidor.LOOPBACK
