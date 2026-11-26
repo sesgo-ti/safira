@@ -165,18 +165,20 @@ record EstadoDoServidor(Modo modo, long pid, int porta, Instant inicioDoProcesso
     }
 
     /**
-     * Identidade do processo segundo o SO: mesmo instante de início (ao segundo) e mesmo executável gravados
-     * na partida; início ou executável ausentes (no estado ou no SO) = não confirmada. Os argumentos só são
-     * conferidos ({@code servidor executar --modo <modo>}) quando o JDK os fornece, e então completos: o
-     * Windows nunca os fornece e o Linux os omite quando a linha de comando passa do limite lido de
-     * {@code /proc} (a {@code commandLine()} truncada não é usada).
+     * Identidade do processo segundo o SO: mesmo instante de início (ao segundo) gravado na partida e, além
+     * dele, os argumentos ({@code servidor executar --modo <modo>}) ou, quando o JDK não os fornece, o mesmo
+     * executável gravado. Os argumentos vêm primeiro porque sob emulação (Rosetta, QEMU) o SO informa o
+     * emulador como executável; o Windows nunca os fornece e o Linux os omite quando a linha de comando passa
+     * do limite lido de {@code /proc} (a {@code commandLine()} truncada não é usada). Argumentos de outro
+     * comando reprovam mesmo com o executável igual; sem início, ou sem argumentos e sem executável que
+     * confira, não é confirmada.
      */
     boolean identidadeConfirmada(Optional<Instant> inicio, Optional<String> executavel, Optional<String[]> argumentos) {
-        return inicioDoProcesso != null && comando != null
+        return inicioDoProcesso != null
                 && inicio.map(instante -> instante.truncatedTo(ChronoUnit.SECONDS))
                         .filter(inicioDoProcesso.truncatedTo(ChronoUnit.SECONDS)::equals).isPresent()
-                && executavel.filter(comando::equals).isPresent()
-                && argumentos.map(List::of).map(this::comandoDoServidor).orElse(true);
+                && argumentos.map(List::of).map(this::comandoDoServidor)
+                        .orElseGet(() -> comando != null && executavel.filter(comando::equals).isPresent());
     }
 
     /** Os argumentos contêm {@code servidor executar} e {@code --modo <modo>}. */
