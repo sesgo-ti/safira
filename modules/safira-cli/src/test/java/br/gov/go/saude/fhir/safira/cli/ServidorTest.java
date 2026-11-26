@@ -284,6 +284,7 @@ class ServidorTest {
         assertThat(resultado.saida()).isEqualTo(CodigosDeSaida.USO);
         assertThat(resultado.err()).contains("terminou durante a partida").contains("servidor.log")
                 .doesNotContain("\tat ").doesNotContain("Exception");
+        assertThat(arquivoDoToken()).doesNotExist();
     }
 
     @Test
@@ -344,6 +345,7 @@ class ServidorTest {
         try (OutputStream saida = Files.newOutputStream(arquivoDeEstado())) {
             orfao.store(saida, null);
         }
+        Files.writeString(arquivoDoToken(), ProvaDeInstancia.aleatorio());
 
         Resultado resultado = status();
         Resultado parar = Cli.executar("servidor", "parar", "--modo", "simulacao", "--estado-dir", estado.toString());
@@ -352,6 +354,7 @@ class ServidorTest {
         assertThat(resultado.json().get("estado").asText()).isEqualTo("PARADO");
         assertThat(resultado.err()).contains("órfão");
         assertThat(arquivoDeEstado()).doesNotExist();
+        assertThat(arquivoDoToken()).doesNotExist();
         assertThat(parar.saida()).isZero();
     }
 
@@ -456,6 +459,7 @@ class ServidorTest {
         await().atMost(Duration.ofSeconds(15))
                 .until(() -> !ProcessHandle.of(pids.getFirst()).map(ProcessHandle::isAlive).orElse(false));
         assertThat(arquivoDeEstado()).doesNotExist();
+        assertThat(arquivoDoToken()).doesNotExist();
     }
 
     @Test
