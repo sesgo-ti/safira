@@ -5,6 +5,7 @@
 
 package br.gov.go.saude.fhir.safira.cli;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -12,6 +13,7 @@ import java.io.UncheckedIOException;
 import java.nio.channels.FileChannel;
 import java.nio.channels.FileLock;
 import java.nio.channels.OverlappingFileLockException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
@@ -32,8 +34,9 @@ import java.util.Set;
 
 /**
  * Estado de um servidor local em {@code <base>/<modo>/servidor.properties}: PID, porta, modo, instante de
- * início e executável do processo (identidade do PID, contra reuso) e caminho do log. O diretório é 0700 e
- * os arquivos 0600 (POSIX); a gravação é atômica.
+ * início e executável do processo (identidade do PID, contra reuso) e caminho do log; ao lado, o token da
+ * {@link ProvaDeInstancia} em {@code servidor.token}. O diretório é 0700 e os arquivos 0600 (POSIX); a
+ * gravação é atômica.
  *
  * @param inicioDoProcesso instante de início do processo segundo o SO (nulo = desconhecido)
  * @param comando          executável do processo segundo o SO, ex. o {@code java} (nulo = desconhecido)
@@ -45,6 +48,7 @@ record EstadoDoServidor(Modo modo, long pid, int porta, Instant inicioDoProcesso
 
     static final String ARQUIVO = "servidor.properties";
     static final String LOG = "servidor.log";
+    static final String TOKEN = "servidor.token";
     static final String TRAVA = "operacao.lock";
 
     private static final Set<PosixFilePermission> DIRETORIO = PosixFilePermissions.fromString("rwx------");
@@ -124,26 +128,53 @@ record EstadoDoServidor(Modo modo, long pid, int porta, Instant inicioDoProcesso
         if (log != null) {
             propriedades.setProperty("log", log.toString());
         }
-        Path temporario = dir.resolve(ARQUIVO + ".tmp");
+        ByteArrayOutputStream conteudo = new ByteArrayOutputStream();
         try {
-            criarPrivado(temporario);
-            try (OutputStream out = Files.newOutputStream(temporario, StandardOpenOption.TRUNCATE_EXISTING)) {
-                propriedades.store(out, "Servidor local do Safira (safira servidor)");
-            }
-            try {
-                Files.move(temporario, dir.resolve(ARQUIVO), StandardCopyOption.ATOMIC_MOVE,
-                        StandardCopyOption.REPLACE_EXISTING);
-            } catch (AtomicMoveNotSupportedException e) {
-                Files.move(temporario, dir.resolve(ARQUIVO), StandardCopyOption.REPLACE_EXISTING);
-            }
+            propriedades.store(conteudo, "Servidor local do Safira (safira servidor)");
+            gravarAtomico(dir.resolve(ARQUIVO), conteudo.toByteArray());
         } catch (IOException e) {
             throw new UncheckedIOException("Não foi possível gravar o estado do servidor em " + dir, e);
         }
     }
 
+    /** Grava o token da {@link ProvaDeInstancia} em {@code dir} (0600, atômico). */
+    static void gravarToken(Path dir, String token) {
+        try {
+            gravarAtomico(dir.resolve(TOKEN), token.getBytes(StandardCharsets.US_ASCII));
+        } catch (IOException e) {
+            throw new UncheckedIOException("Não foi possível gravar o token do servidor em " + dir, e);
+        }
+    }
+
+    /** Token gravado em {@code dir}; ausente ou ilegível = vazio (nenhuma prova será aceita). */
+    static Optional<String> lerToken(Path dir) {
+        try {
+            String token = Files.readString(dir.resolve(TOKEN), StandardCharsets.US_ASCII).strip();
+            return token.isEmpty() ? Optional.empty() : Optional.of(token);
+        } catch (IOException | UncheckedIOException e) {
+            return Optional.empty();
+        }
+    }
+
+    /** Temporário 0600 + move: quem lê nunca vê o arquivo pela metade. */
+    private static void gravarAtomico(Path destino, byte[] conteudo) throws IOException {
+        Path temporario = destino.resolveSibling(destino.getFileName() + ".tmp");
+        criarPrivado(temporario);
+        try (OutputStream out = Files.newOutputStream(temporario, StandardOpenOption.TRUNCATE_EXISTING)) {
+            out.write(conteudo);
+        }
+        try {
+            Files.move(temporario, destino, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+        } catch (AtomicMoveNotSupportedException e) {
+            Files.move(temporario, destino, StandardCopyOption.REPLACE_EXISTING);
+        }
+    }
+
+    /** Remove o estado e o token. */
     static void remover(Path dir) {
         try {
             Files.deleteIfExists(dir.resolve(ARQUIVO));
+            Files.deleteIfExists(dir.resolve(TOKEN));
         } catch (IOException e) {
             throw new UncheckedIOException("Não foi possível remover o estado do servidor em " + dir, e);
         }

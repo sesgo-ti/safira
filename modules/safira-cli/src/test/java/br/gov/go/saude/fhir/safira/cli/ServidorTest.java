@@ -7,6 +7,7 @@ package br.gov.go.saude.fhir.safira.cli;
 
 import br.gov.go.saude.fhir.safira.cli.Cli.Resultado;
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -14,6 +15,8 @@ import org.junit.jupiter.api.condition.DisabledOnOs;
 import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
 
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.io.UncheckedIOException;
@@ -28,12 +31,14 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Optional;
 import java.util.Properties;
@@ -119,6 +124,10 @@ class ServidorTest {
         return estado.resolve("simulacao").resolve("servidor.properties");
     }
 
+    private Path arquivoDoToken() {
+        return estado.resolve("simulacao").resolve("servidor.token");
+    }
+
     @Test
     void shouldStartSimulationServerAndReportReady() throws Exception {
         Resultado resultado = iniciar();
@@ -153,6 +162,66 @@ class ServidorTest {
                 .isEqualTo(PosixFilePermissions.fromString("rw-------"));
         assertThat(Files.getPosixFilePermissions(estado.resolve("simulacao").resolve("servidor.log")))
                 .isEqualTo(PosixFilePermissions.fromString("rw-------"));
+        assertThat(Files.getPosixFilePermissions(arquivoDoToken()))
+                .isEqualTo(PosixFilePermissions.fromString("rw-------"));
+    }
+
+    @Test
+    void shouldProveInstanceWithHmacOfChallengeKeyedByToken() throws Exception {
+        assertThat(iniciar().saida()).isZero();
+        String token = Files.readString(arquivoDoToken());
+        String desafio = ProvaDeInstancia.aleatorio();
+
+        HttpResponse<String> resposta = get("/actuator/instancia?desafio=" + desafio);
+
+        assertThat(token).matches("[0-9a-f]{64}");
+        assertThat(resposta.statusCode()).isEqualTo(200);
+        assertThat(resposta.headers().firstValue("Content-Type")).hasValueSatisfying(
+                tipo -> assertThat(tipo).startsWith("application/json"));
+        Mac mac = Mac.getInstance("HmacSHA256");
+        mac.init(new SecretKeySpec(token.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
+        assertThat(new ObjectMapper().readTree(resposta.body()).get("prova").asText())
+                .isEqualTo(HexFormat.of().formatHex(mac.doFinal(desafio.getBytes(StandardCharsets.UTF_8))));
+        assertThat(get("/actuator/instancia?desafio=xyz").statusCode()).isEqualTo(400);
+        assertThat(get("/actuator/instancia").statusCode()).isEqualTo(400);
+        assertThat(String.join(" ", GerenciadorDoServidor.comando(new GerenciadorDoServidor.Partida(Modo.SIMULACAO,
+                estado.resolve("simulacao"), porta, pki, null, Duration.ofSeconds(30), null)))).doesNotContain(token);
+        assertThat(Files.readString(estado.resolve("simulacao").resolve("servidor.log"))).doesNotContain(token);
+    }
+
+    @Test
+    void shouldNotExposeInstanceEndpointWhenChildHasNoToken() throws Exception {
+        Path dir = EstadoDoServidor.diretorio(estado, Modo.SIMULACAO);
+        ProcessBuilder construtor = new ProcessBuilder(GerenciadorDoServidor.comando(new GerenciadorDoServidor.Partida(
+                Modo.SIMULACAO, dir, porta, pki, null, Duration.ofSeconds(30), Duration.ofMinutes(5))))
+                .redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.DISCARD);
+        construtor.environment().remove(ProvaDeInstancia.VARIAVEL);
+        pids.add(construtor.start().pid());
+
+        await().atMost(Duration.ofSeconds(60)).ignoreExceptions().until(() -> prontidao() == 200);
+
+        assertThat(get("/actuator/instancia?desafio=" + ProvaDeInstancia.aleatorio()).statusCode()).isEqualTo(404);
+    }
+
+    @Test
+    void shouldReportDownWhenPortAnswersReadinessWithoutProvingInstance() throws Exception {
+        assertThat(iniciar().saida()).isZero();
+        try (Impostor impostor = new Impostor()) {
+            EstadoDoServidor gravado = EstadoDoServidor.ler(estado.resolve("simulacao")).orElseThrow();
+            new EstadoDoServidor(gravado.modo(), gravado.pid(), impostor.porta(), gravado.inicioDoProcesso(),
+                    gravado.comando(), gravado.iniciadoEm(), gravado.log()).gravar(estado.resolve("simulacao"));
+
+            assertThat(status().json().get("estado").asText()).isEqualTo("DOWN");
+        }
+    }
+
+    @Test
+    void shouldReportDownWhenTokenDoesNotMatchServer() throws Exception {
+        assertThat(iniciar().saida()).isZero();
+
+        Files.writeString(arquivoDoToken(), ProvaDeInstancia.aleatorio());
+
+        assertThat(status().json().get("estado").asText()).isEqualTo("DOWN");
     }
 
     @Test
@@ -258,6 +327,7 @@ class ServidorTest {
         assertThat(resultado.json().get("estado").asText()).isEqualTo("PARADO");
         assertThat(ProcessHandle.of(pid).map(ProcessHandle::isAlive).orElse(false)).isFalse();
         assertThat(arquivoDeEstado()).doesNotExist();
+        assertThat(arquivoDoToken()).doesNotExist();
         assertThat(status().json().get("estado").asText()).isEqualTo("PARADO");
     }
 
@@ -397,6 +467,13 @@ class ServidorTest {
 
         assertThat(status().json().get("estado").asText()).isEqualTo("PARADO");
         assertThat(arquivoDeEstado()).doesNotExist();
+    }
+
+    private HttpResponse<String> get(String caminho) throws Exception {
+        try (HttpClient cliente = HttpClient.newHttpClient()) {
+            return cliente.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + porta + caminho)).build(),
+                    HttpResponse.BodyHandlers.ofString());
+        }
     }
 
     private int statusHttp(String caminho) throws Exception {

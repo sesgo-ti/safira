@@ -246,7 +246,7 @@ final class Servidor implements Runnable {
         public Integer call() throws InterruptedException {
             try {
                 ExecucaoDoServidor.executar(opcaoModo.modo, porta, pkiDir, config,
-                        ExecucaoDoServidor.ociosidade(ociosidade).orElse(null));
+                        ExecucaoDoServidor.ociosidade(ociosidade).orElse(null), System.getenv(ProvaDeInstancia.VARIAVEL));
                 return CodigosDeSaida.SUCESSO;
             } catch (RuntimeException e) {
                 spec.commandLine().getErr().println("Erro: falha na partida do servidor (modo "

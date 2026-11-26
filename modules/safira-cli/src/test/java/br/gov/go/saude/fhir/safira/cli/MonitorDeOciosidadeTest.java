@@ -15,6 +15,7 @@ class MonitorDeOciosidadeTest {
     @Test
     void shouldIgnoreOnlyActuatorPathsWhenCountingUse() {
         assertThat(MonitorDeOciosidade.contaComoUso("/actuator/health/readiness")).isFalse();
+        assertThat(MonitorDeOciosidade.contaComoUso("/actuator/instancia")).isFalse();
         assertThat(MonitorDeOciosidade.contaComoUso("/actuator")).isFalse();
         assertThat(MonitorDeOciosidade.contaComoUso("/actuatorx")).isTrue();
         assertThat(MonitorDeOciosidade.contaComoUso("/assinar")).isTrue();

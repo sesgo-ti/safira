@@ -79,6 +79,14 @@
             </resource>
         </resources>
         <plugins>
+            <!-- O Actuator lê os nomes dos parâmetros das operações (desafio do endpoint instancia) -->
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-compiler-plugin</artifactId>
+                <configuration>
+                    <parameters>true</parameters>
+                </configuration>
+            </plugin>
             <!-- Nenhum teste grava no ~ real nem acessa o ITI: PKI simulada e acervo em target/ -->
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>

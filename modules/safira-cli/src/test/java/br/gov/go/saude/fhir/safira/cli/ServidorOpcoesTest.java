@@ -92,6 +92,8 @@ class ServidorOpcoesTest {
 
         assertThat(simulacao).contains("--server.address=127.0.0.1", "--management.server.port=",
                 "--server.port=8081",
+                "--management.endpoints.web.exposure.include=health,instancia",
+                "--management.endpoint.instancia.access=read-only",
                 "--safira.simulacao.enabled=true", "--safira.simulador.diretorio=" + diretorio.toAbsolutePath());
         assertThat(simulacao).anyMatch(argumento -> argumento.startsWith("--spring.autoconfigure.exclude=")
                 && argumento.contains(TrustStoreAutoConfiguration.class.getName())

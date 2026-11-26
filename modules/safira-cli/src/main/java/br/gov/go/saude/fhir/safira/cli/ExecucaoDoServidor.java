@@ -50,10 +50,12 @@ final class ExecucaoDoServidor {
                 // management.server.address do usuário).
                 "--management.server.port=",
                 "--server.port=" + porta,
-                // só o health, mesmo que --config ou o ambiente (MANAGEMENT_ENDPOINTS_*) abram outros endpoints
-                "--management.endpoints.web.exposure.include=health",
+                // só o health e a prova da instância (que só existe com o token), mesmo que --config ou o
+                // ambiente (MANAGEMENT_ENDPOINTS_*) abram outros endpoints
+                "--management.endpoints.web.exposure.include=health," + EndpointDeInstancia.ID,
                 "--management.endpoints.access.default=none",
                 "--management.endpoint.health.access=read-only",
+                "--management.endpoint." + EndpointDeInstancia.ID + ".access=read-only",
                 "--spring.jmx.enabled=false",
                 "--safira.simulacao.enabled=" + modo.simulacao(),
                 "--spring.autoconfigure.exclude=" + String.join(",", modo.excluidas()),
@@ -110,12 +112,16 @@ final class ExecucaoDoServidor {
 
     /**
      * Sobe a aplicação do modo e bloqueia até o contexto fechar (SIGTERM aciona o desligamento gracioso
-     * do Spring pelo gancho de desligamento).
+     * do Spring pelo gancho de desligamento). Com {@code token}, expõe {@link EndpointDeInstancia}.
      */
-    static void executar(Modo modo, int porta, Path pkiDir, Path config, Duration ociosidade)
+    static void executar(Modo modo, int porta, Path pkiDir, Path config, Duration ociosidade, String token)
             throws InterruptedException {
         SpringApplication aplicacao = modo.simulacao() ? SimuladorApplication.aplicacao()
                 : new SpringApplication(SafiraApplication.class);
+        if (token != null && !token.isBlank()) {
+            aplicacao.addInitializers(inicial -> inicial.getBeanFactory()
+                    .registerSingleton("safiraEndpointDeInstancia", new EndpointDeInstancia(token)));
+        }
         MonitorDeOciosidade monitor = ociosidade != null ? new MonitorDeOciosidade(ociosidade) : null;
         if (monitor != null) {
             aplicacao.addInitializers(inicial -> inicial.getBeanFactory()

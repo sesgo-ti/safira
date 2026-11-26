@@ -5,6 +5,10 @@
 
 package br.gov.go.saude.fhir.safira.cli;
 
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
+
 import java.io.File;
 import java.io.IOException;
 import java.io.PrintWriter;
@@ -35,12 +39,14 @@ import java.util.jar.JarFile;
 /**
  * Ciclo de vida do servidor local de um modo: sobe a própria CLI em segundo plano
  * ({@code servidor executar}), grava o estado ({@link EstadoDoServidor}), espera a prontidão
- * ({@code /actuator/health/readiness}) e encerra de forma graciosa. Um servidor por modo e diretório.
+ * ({@code /actuator/health/readiness} e a {@link ProvaDeInstancia} em {@code /actuator/instancia}) e
+ * encerra de forma graciosa. Um servidor por modo e diretório.
  */
 final class GerenciadorDoServidor {
 
     static final String VARIAVEL_PORTA = "SAFIRA_PORT";
     static final String PRONTIDAO = "/actuator/health/readiness";
+    static final String INSTANCIA = "/actuator/" + EndpointDeInstancia.ID;
     static final String ARGUMENTOS = "servidor.args";
 
     private static final Duration INTERVALO = Duration.ofMillis(250);
@@ -115,12 +121,22 @@ final class GerenciadorDoServidor {
             }
             exigirPortaLivre(partida.porta());
             Path log = dir.resolve(EstadoDoServidor.LOG);
-            Process processo = lancar(partida, log);
+            String token = ProvaDeInstancia.aleatorio();
+            EstadoDoServidor.gravarToken(dir, token);
+            Process processo;
+            Instant inicio;
+            try {
+                processo = lancar(partida, log, token);
+                inicio = inicioDe(processo);
+            } catch (RuntimeException e) {
+                EstadoDoServidor.remover(dir);
+                throw e;
+            }
             EstadoDoServidor estado = new EstadoDoServidor(partida.modo(), processo.pid(), partida.porta(),
-                    inicioDe(processo), java(), Instant.now(), log);
+                    inicio, java(), Instant.now(), log);
             try {
                 estado.gravar(dir);
-                esperarProntidao(processo, estado, dir, partida.timeout());
+                esperarProntidao(processo, estado, dir, partida.timeout(), token);
             } catch (FalhaDoServidor e) {
                 throw e;
             } catch (RuntimeException e) {
@@ -173,7 +189,7 @@ final class GerenciadorDoServidor {
         }
         EstadoDoServidor estado = lido.get();
         if (estado.processo().isPresent()) {
-            return status(modo, estado, pronto(estado.porta()));
+            return status(modo, estado, pronto(estado.porta(), EstadoDoServidor.lerToken(dir).orElse(null)));
         }
         Optional<EstadoDoServidor.Trava> trava = EstadoDoServidor.travar(dir);
         if (trava.isPresent()) {
@@ -261,13 +277,14 @@ final class GerenciadorDoServidor {
         }
     }
 
-    private static Process lancar(Partida partida, Path log) {
+    private static Process lancar(Partida partida, Path log, String token) {
         try {
             EstadoDoServidor.criarPrivado(log);
-            Process processo = new ProcessBuilder(comando(partida))
+            ProcessBuilder construtor = new ProcessBuilder(comando(partida))
                     .redirectErrorStream(true)
-                    .redirectOutput(ProcessBuilder.Redirect.appendTo(log.toFile()))
-                    .start();
+                    .redirectOutput(ProcessBuilder.Redirect.appendTo(log.toFile()));
+            construtor.environment().put(ProvaDeInstancia.VARIAVEL, token);
+            Process processo = construtor.start();
             processo.getOutputStream().close();
             return processo;
         } catch (IOException e) {
@@ -343,22 +360,31 @@ final class GerenciadorDoServidor {
         }
     }
 
-    private void esperarProntidao(Process processo, EstadoDoServidor estado, Path dir, Duration timeout) {
+    /**
+     * Espera a prontidão com a prova do {@code token}. Uma porta que responde à readiness sem provar ser a
+     * instância (outro processo nela) nunca é aceita: a espera segue até o timeout.
+     */
+    void esperarProntidao(Process processo, EstadoDoServidor estado, Path dir, Duration timeout, String token) {
         Instant limite = Instant.now().plus(timeout);
+        Sonda ultima = Sonda.SEM_RESPOSTA;
         while (true) {
             if (!processo.isAlive()) {
                 EstadoDoServidor.remover(dir);
                 throw new FalhaDoServidor("O servidor terminou durante a partida (saída " + processo.exitValue()
                         + ")." + causaNoLog(estado.log()) + " Log completo: " + estado.log(), CodigosDeSaida.USO);
             }
-            if (pronto(estado.porta())) {
+            ultima = sondar(estado.porta(), token);
+            if (ultima == Sonda.PRONTO) {
                 return;
             }
             if (Instant.now().isAfter(limite)) {
                 encerrar(processo.toHandle(), TIMEOUT_FORCADO);
                 EstadoDoServidor.remover(dir);
+                String motivo = ultima == Sonda.SEM_PROVA ? ": a porta " + estado.porta() + " respondeu à prontidão, "
+                        + "mas não provou ser a instância lançada (outro processo na porta?)" : "";
                 throw new FalhaDoServidor("O servidor (PID " + processo.pid() + ") não ficou pronto em "
-                        + timeout.toSeconds() + " s; processo encerrado. Log: " + estado.log(), CodigosDeSaida.INCONCLUSIVO);
+                        + timeout.toSeconds() + " s" + motivo + "; processo encerrado. Log: " + estado.log(),
+                        CodigosDeSaida.INCONCLUSIVO);
             }
             try {
                 Thread.sleep(INTERVALO);
@@ -390,18 +416,49 @@ final class GerenciadorDoServidor {
         }
     }
 
-    /** {@code GET /actuator/health/readiness} em loopback responde 200. */
-    static boolean pronto(int porta) {
+    /** Resultado de uma sonda na porta. */
+    enum Sonda {
+        SEM_RESPOSTA, SEM_PROVA, PRONTO
+    }
+
+    /** Pronto: readiness 200 em loopback e prova correta do {@code token} para um desafio novo. */
+    static boolean pronto(int porta, String token) {
+        return sondar(porta, token) == Sonda.PRONTO;
+    }
+
+    static Sonda sondar(int porta, String token) {
         try (HttpClient cliente = HttpClient.newBuilder().connectTimeout(TIMEOUT_DA_SONDA)
                 .followRedirects(HttpClient.Redirect.NEVER).build()) {
-            HttpRequest requisicao = HttpRequest.newBuilder(URI.create(url(porta) + PRONTIDAO))
-                    .timeout(TIMEOUT_DA_SONDA).GET().build();
-            return cliente.send(requisicao, HttpResponse.BodyHandlers.discarding()).statusCode() == 200;
+            if (cliente.send(get(porta, PRONTIDAO), HttpResponse.BodyHandlers.discarding()).statusCode() != 200) {
+                return Sonda.SEM_RESPOSTA;
+            }
+            if (token == null) {
+                return Sonda.SEM_PROVA;
+            }
+            String desafio = ProvaDeInstancia.aleatorio();
+            HttpResponse<String> resposta = cliente.send(get(porta, INSTANCIA + "?desafio=" + desafio),
+                    HttpResponse.BodyHandlers.ofString());
+            return resposta.statusCode() == 200 && ProvaDeInstancia.confere(token, desafio, prova(resposta.body()))
+                    ? Sonda.PRONTO : Sonda.SEM_PROVA;
         } catch (IOException e) {
-            return false;
+            return Sonda.SEM_RESPOSTA;
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            return false;
+            return Sonda.SEM_RESPOSTA;
+        }
+    }
+
+    private static HttpRequest get(int porta, String caminho) {
+        return HttpRequest.newBuilder(URI.create(url(porta) + caminho)).timeout(TIMEOUT_DA_SONDA).GET().build();
+    }
+
+    /** Campo {@code prova} do JSON; ausente ou corpo inválido = nulo. */
+    private static String prova(String corpo) {
+        try {
+            JsonNode prova = JsonMapper.builder().build().readTree(corpo).path("prova");
+            return prova.isString() ? prova.stringValue() : null;
+        } catch (JacksonException e) {
+            return null;
         }
     }
 
