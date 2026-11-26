@@ -45,6 +45,12 @@ Esses steps são obrigatórios e nessa ordem (`Policy020.REQUIRED_SIGNING_STEPS`
 
 Na assinatura (`pkix-chain-validation`, `tsa-token-verification`) e na validação, o EU DSS decide cadeia, revogação e carimbo: as raízes do acervo ICP-Brasil (e, em B-T, o trust store TSA da política, só para a cadeia do carimbo: a do signatário precisa terminar numa raiz do acervo) são as âncoras, as ACs do acervo completam a cadeia junto com o `x5c` (sem AIA) e o próprio DSS consulta OCSP/CRL — só para cadeias que terminam numa âncora, em HTTP/HTTPS (qualquer porta) e com destinos filtrados por `icpbrasil-truststore.download-policy.*`. A icpbrasil-truststore entra como carregadora do acervo.
 
+## O que a assinatura cobre
+
+A assinatura cobre o artefato enquadrado: os recursos do Bundle apontados por `Provenance.target` e a própria lista de targets (ordem incluída). Alterar um desses recursos, ou acrescentar, remover ou reordenar targets, invalida a assinatura. Na validação, um `Provenance.agent` precisa casar com o `Signature.who` do signatário; sem ele, a validação falha.
+
+Os demais metadados do `Provenance` (`recorded`, agents além do signatário e outros elementos) **não** são cobertos: alterá-los não invalida a assinatura. Um recurso do Bundle fora de `Provenance.target` também não é coberto, mesmo que um recurso assinado o referencie.
+
 ## API
 
 Os corpos de `/assinar` e `/validar` são JSON, lidos crus para preservar os tokens lexicais dos elementos FHIR `decimal`; membros JSON duplicados são rejeitados. O `Content-Type` não é exigido: dele só se lê o `charset` (padrão UTF-8).
@@ -89,7 +95,7 @@ Políticas suportadas: array JSON de URIs (`application/json`), por exemplo `["h
 
 ### Health
 
-`GET /actuator/health/readiness` e `GET /actuator/health/liveness` (Spring Boot Actuator; só o endpoint `health` é exposto). A readiness só fica `UP` depois que o acervo ICP-Brasil carrega na partida e tem ao menos uma raiz que o EU DSS consegue usar (certificados que o DSS não representa, como a raiz v7, são ignorados com aviso no log), então orquestradores e o [hubsaude-cli](https://github.com/sesgo-ti/hubsaude-cli) aguardam por ela antes de enviar requisições. Se o acervo não carrega (rede, proxy ou ITI indisponível), o serviço encerra na partida.
+`GET /actuator/health/readiness` e `GET /actuator/health/liveness` (Spring Boot Actuator; só o endpoint `health` é exposto, e no [servidor local](#servidor-local) também o `instancia`). A readiness só fica `UP` depois que o acervo ICP-Brasil carrega na partida e tem ao menos uma raiz que o EU DSS consegue usar (certificados que o DSS não representa, como a raiz v7, são ignorados com aviso no log), então orquestradores e o [hubsaude-cli](https://github.com/sesgo-ti/hubsaude-cli) aguardam por ela antes de enviar requisições. Se o acervo não carrega (rede, proxy ou ITI indisponível), o serviço encerra na partida.
 
 ## Configuração
 
@@ -306,12 +312,13 @@ safira servidor parar   [--modo icpbrasil|simulacao] [--timeout S] [--estado-dir
 safira simulador pki    [--pki-dir DIR]
 ```
 
-- **Endereço e porta:** sempre `127.0.0.1` (sem autenticação; para expor, use o JAR do app ou do simulador). O Actuator fica no mesmo conector: um `management.server.port` de `--config` ou do ambiente é anulado, e um `management.server.address` faz o Spring Boot recusar a partida (falha fechada, saída 3). Porta: `--porta`, senão `SAFIRA_PORT`, senão `8080` (`icpbrasil`) ou `8081` (`simulacao`), para que os dois modos rodem juntos. Porta ocupada → saída 3 com a mensagem `A porta P já está em uso em 127.0.0.1`.
-- **Estado:** `<estado-dir>/<modo>/` (padrão `SAFIRA_SERVIDOR_DIR` ou `~/.safira/servidor`), diretório `0700` com `servidor.properties` (PID, porta, modo, início do processo, log), `servidor.log` (stdout+stderr do servidor, recriado a cada início) e `operacao.lock`, todos `0600`. Um servidor por modo e diretório: `iniciar` com um servidor vivo sai com 3 (`O servidor <modo> já está em execução (PID …, porta …)`); `iniciar` ou `parar` com outra operação em curso no mesmo diretório também sai com 3 (`Outra operação de 'safira servidor' está em andamento em <dir>`, trava em `operacao.lock`). O PID só é tomado pelo servidor com identidade confirmada, segundo o SO: mesmo instante de início (ao segundo) **e** mesmo executável `java` gravados na partida e, quando o SO fornece os argumentos completos, `servidor executar --modo <modo>` entre eles. No Windows os argumentos não são conferidos (o JDK não os fornece), e no Linux também não quando a linha de comando passa do limite lido de `/proc`. Início ou executável desconhecidos contam como não confirmados. Estado órfão (processo morto, PID vivo sem identidade confirmada — PID reaproveitado — ou `servidor.properties` ilegível) é removido sem erro por `iniciar`, `status` e `parar`, com um aviso no stderr, e **nenhum processo alheio é encerrado**. Qualquer falha depois do fork (gravar o estado, prontidão) encerra o filho.
-- **iniciar:** espera `GET /actuator/health/readiness` = 200 por até `--timeout` segundos (1 a 3600; padrão 60 em `simulacao`, 300 em `icpbrasil`). Se o servidor morrer na partida, sai com 3 e mostra a causa registrada no log; se não ficar pronto a tempo, o processo é encerrado, o estado removido e a saída é 4 (inconclusivo). Falha ao gravar o estado ou ao obter o instante de início do filho encerra o filho e sai com 1. Sucesso: saída 0 e o JSON de status (`UP`) no stdout. No Unix, o filho roda sob `nohup` e sobrevive ao fechamento do terminal.
-- **status:** JSON `{"modo","estado","pid","porta","url","inicio","log"}` (`inicio`: instante ISO-8601 em que `iniciar` subiu o servidor) com `estado` `UP` (readiness 200), `DOWN` (processo vivo, readiness não responde) ou `PARADO`; sem `--modo`, `{"servidores":[...]}` com os dois modos. Saída 0 sempre que o estado é determinado.
+- **Endereço e porta:** sempre `127.0.0.1` (sem autenticação; para expor, use o JAR do app ou do simulador). O Actuator fica no mesmo conector: um `management.server.port` de `--config` ou do ambiente é anulado, e um `management.server.address` faz o Spring Boot recusar a partida (falha fechada, saída 3). Porta: `--porta`, senão `SAFIRA_PORT`, senão `8080` (`icpbrasil`) ou `8081` (`simulacao`), para que os dois modos rodem juntos. Porta ocupada → saída 3 com a mensagem `A porta P já está em uso em 127.0.0.1`; conexões antigas em `TIME_WAIT` não contam como ocupação (exceto no Windows).
+- **Estado:** `<estado-dir>/<modo>/` (padrão `SAFIRA_SERVIDOR_DIR` ou `~/.safira/servidor`), diretório `0700` com `servidor.properties` (PID, porta, modo, início e executável do processo, log), `servidor.token` (token da prova de instância, abaixo), `servidor.log` (stdout+stderr do servidor, recriado a cada início) e `operacao.lock`, todos `0600`. Um servidor por modo e diretório: `iniciar` com um servidor vivo sai com 3 (`O servidor <modo> já está em execução (PID …, porta …)`); `iniciar` ou `parar` com outra operação em curso no mesmo diretório também sai com 3 (`Outra operação de 'safira servidor' está em andamento em <dir>`, trava em `operacao.lock`). O PID só é tomado pelo servidor com identidade confirmada, segundo o SO: mesmo instante de início (ao segundo) gravado na partida **e** (argumentos com `servidor executar` e `--modo <modo>` **ou** mesmo executável `java` gravado). Os argumentos valem mesmo com outro executável, porque sob emulação (Rosetta, QEMU) o SO informa o emulador no lugar do `java`; quando o SO os fornece e são de outro comando, a identidade não é confirmada. No Windows o JDK não fornece os argumentos, e no Linux também não quando a linha de comando passa do limite lido de `/proc`: aí vale só o executável. Início desconhecido, ou SO sem executável nem argumentos, conta como não confirmado. Estado órfão (processo morto, PID vivo sem identidade confirmada — PID reaproveitado — ou `servidor.properties` ilegível) é removido sem erro por `iniciar`, `status` e `parar`, com um aviso no stderr, e **nenhum processo alheio é encerrado**. Qualquer falha depois do fork (gravar o estado, prontidão) encerra o filho.
+- **Prova de instância:** antes de lançar o filho, `iniciar` gera um token (32 bytes de `SecureRandom` em hex minúsculo, 64 caracteres), grava-o em `servidor.token` e o passa ao filho pela variável de ambiente `SAFIRA_INSTANCIA_TOKEN` (interna entre pai e filho, fora da linha de comando; o token não vai para o log). Com ela, o filho expõe `GET /actuator/instancia?desafio=<hex>`: `desafio` com 32 a 128 caracteres hex; resposta `200` `application/json` `{"prova":"<hex>"}`, com `prova` = HMAC-SHA256 (chave: bytes UTF-8 do token; mensagem: bytes UTF-8 do desafio) em hex minúsculo. Desafio ausente ou inválido → `400`; sem a variável, o endpoint não existe (`404`). Assim, outro processo que ocupe a porta e responda à readiness não é tomado pelo servidor. O token é removido junto com o estado (`parar`, órfão, falha de partida).
+- **iniciar:** espera, por até `--timeout` segundos (1 a 3600; padrão 60 em `simulacao`, 300 em `icpbrasil`), `GET /actuator/health/readiness` = 200 **e** a prova correta para um desafio aleatório novo (32 bytes em hex). Se o servidor morrer na partida, sai com 3 e mostra a causa registrada no log; se não ficar pronto a tempo, o processo é encerrado, o estado removido e a saída é 4 (inconclusivo); quando a porta respondeu à readiness sem provar ser a instância, a mensagem diz isso. Falha ao gravar o estado ou ao obter o instante de início do filho encerra o filho e sai com 1. Sucesso: saída 0 e o JSON de status (`UP`) no stdout. No Unix, o filho roda sob `nohup` e sobrevive ao fechamento do terminal.
+- **status:** JSON `{"modo","estado","pid","porta","url","inicio","log"}` (`inicio`: instante ISO-8601 em que `iniciar` subiu o servidor) com `estado` `UP` (readiness 200 e prova de instância correta), `DOWN` (processo vivo, readiness não responde 200 ou a prova falha) ou `PARADO`; sem `--modo`, `{"servidores":[...]}` com os dois modos. Saída 0 sempre que o estado é determinado.
 - **parar:** SIGTERM (`ProcessHandle.destroy`, desligamento gracioso do Spring) e, após `--timeout` (padrão 30 s), encerramento forçado; remove o estado. Sem servidor, saída 0 (idempotente).
-- **Ociosidade:** `--ociosidade` ou `SAFIRA_IDLE_TIMEOUT` (`90s`, `30m`, `2h` ou ISO-8601 `PT30M`; padrão: desligada) encerra o servidor depois desse tempo sem requisições; as sondas em `/actuator/**` (inclusive `status`) não contam. O estado que fica é limpo como órfão no próximo comando.
+- **Ociosidade:** `--ociosidade` ou `SAFIRA_IDLE_TIMEOUT` (`90s`, `30m`, `2h` ou ISO-8601 `PT30M`; padrão: desligada) encerra o servidor depois desse tempo sem requisições; as sondas em `/actuator/**` (inclusive `status` e `/actuator/instancia`) não contam. O estado que fica é limpo como órfão no próximo comando.
 - **Modo `icpbrasil`:** acervo em `SAFIRA_TRUSTSTORE_DIR` (padrão `${user.home}/.safira/icpbrasil-truststore`, o mesmo da CLI, e não o `/var/safira/...` do `safira-app`); ao contrário de `assinar`/`validar` (sincronização só na execução, sem agendamento), o servidor é de longa duração e mantém o agendador de atualização do acervo do `safira-app` (log `Agendador do trust store iniciado`), para não envelhecer o acervo enquanto roda; allowlist institucional e `tsa-url` por `--config`. Configuração: `application.yml` do `safira-app` (no modo `simulacao`, mais o `application-simulador.yml`) e `--config`.
 - **`safira simulador pki`:** gera a PKI simulada na primeira vez (ou reutiliza) e imprime em JSON os caminhos (`raiz`, `ac`, `signatario`, `revogado`, `senha` — o **caminho** do arquivo, nunca a senha), os aliases, a allowlist (`politicaOid`, `issuerSha256`) e a validade do signatário.
 
@@ -345,7 +352,7 @@ Contrato estável entre o Safira e o [hubsaude CLI](https://github.com/sesgo-ti/
 
 | Camada | Dono | Interface |
 |---|---|---|
-| Servidor HTTP | Safira | `POST /assinar`, `POST /validar`, `GET /versoes`, `GET /actuator/health/readiness` e `GET /actuator/health/liveness`, só em `127.0.0.1` (ver [API](#api)) |
+| Servidor HTTP | Safira | `POST /assinar`, `POST /validar`, `GET /versoes`, `GET /actuator/health/readiness`, `GET /actuator/health/liveness` e `GET /actuator/instancia`, só em `127.0.0.1` (ver [API](#api)) |
 | Ciclo de vida do servidor | CLI do Safira | `java -jar <jar> servidor iniciar\|status\|parar` (ver abaixo e [Servidor local](#servidor-local)) |
 | Provisionamento e experiência do integrador | hubsaude CLI | baixa o JAR e o JRE, gera a configuração, chama o ciclo de vida e a API HTTP |
 
@@ -374,13 +381,13 @@ java [-Duser.home=DIR] -jar hubsaude-safira-X.Y.Z.jar servidor parar  --modo icp
 | Opção | Efeito |
 |---|---|
 | `--modo` | `icpbrasil` (acervo ICP-Brasil real) ou `simulacao` (PKI simulada, sem validade jurídica, sem rede). Um processo nunca mistura os modos. |
-| `--estado-dir DIR` | Base do estado; cada modo usa `DIR/<modo>/` (`servidor.properties`, `servidor.log`, `operacao.lock`). Passe sempre o mesmo `DIR` em `iniciar`, `status` e `parar`. |
+| `--estado-dir DIR` | Base do estado; cada modo usa `DIR/<modo>/` (`servidor.properties`, `servidor.token`, `servidor.log`, `operacao.lock`). Passe sempre o mesmo `DIR` em `iniciar`, `status` e `parar`. |
 | `--porta P` | Porta em `127.0.0.1` (padrão `SAFIRA_PORT`, senão 8080 em `icpbrasil` e 8081 em `simulacao`). Porta ocupada: saída 3. |
 | `--config ARQ.yml` | YAML adicional da configuração do Spring (ex.: a allowlist). |
 | `--timeout SEGUNDOS` | Em `iniciar`: espera máxima pela readiness (1 a 3600; padrão 60 em `simulacao`, 300 em `icpbrasil`). Em `parar`: espera pelo desligamento gracioso antes de forçar (padrão 30). |
 | `--ociosidade DURACAO` | Encerra o servidor após esse tempo sem requisições (`90s`, `30m`, `2h` ou ISO-8601 `PT30M`; padrão `SAFIRA_IDLE_TIMEOUT`, senão desligada). |
 
-**Status.** `iniciar` só retorna com a readiness `UP` (saída 0) ou falha. `iniciar` e `status` imprimem no stdout um JSON de uma linha:
+**Status.** `iniciar` só retorna com a readiness `UP` e a prova de instância correta (saída 0) ou falha. `iniciar` e `status` imprimem no stdout um JSON de uma linha:
 
 ```json
 {"modo":"simulacao","estado":"UP","pid":94293,"porta":8081,"url":"http://127.0.0.1:8081","inicio":"2026-11-26T16:40:28.123Z","log":"DIR/simulacao/servidor.log"}
@@ -389,7 +396,7 @@ java [-Duser.home=DIR] -jar hubsaude-safira-X.Y.Z.jar servidor parar  --modo icp
 | Campo | Conteúdo |
 |---|---|
 | `modo` | `icpbrasil` ou `simulacao` |
-| `estado` | `UP` (readiness 200), `DOWN` (processo vivo, readiness não responde 200) ou `PARADO` |
+| `estado` | `UP` (readiness 200 e prova de instância correta), `DOWN` (processo vivo, readiness não responde 200 ou a prova falha) ou `PARADO` |
 | `pid`, `porta` | processo e porta do servidor |
 | `url` | base da API (`http://127.0.0.1:<porta>`) |
 | `inicio` | instante ISO-8601 em que `iniciar` subiu o servidor |
@@ -404,9 +411,13 @@ Com `estado` `PARADO`, só vêm `modo` e `estado`; `parar` acrescenta o `pid` en
 | `0` | Sucesso. `status` sai com 0 sempre que o estado é determinado (o estado vai no JSON, não no código); `parar` sem servidor também (idempotente). |
 | `1` | Erro interno (ex.: falha ao gravar o estado; o filho é encerrado). |
 | `3` | Erro de uso: opção inválida, `--config` ilegível, porta ocupada, servidor que terminou na partida, `O servidor <modo> já está em execução (…)` e `Outra operação de 'safira servidor' está em andamento em <dir>.` |
-| `4` | Inconclusivo, repetir mais tarde: a readiness não ficou `UP` dentro do `--timeout` (o filho é encerrado e o estado removido). |
+| `4` | Inconclusivo, repetir mais tarde: a readiness não ficou `UP` com a prova de instância dentro do `--timeout` (o filho é encerrado e o estado removido). |
 
 As mensagens de erro vão para o stderr.
+
+**Prova de instância.** Para confirmar que a porta é servida pelo servidor que `iniciar` lançou (e não por outro processo), leia o token de `DIR/<modo>/servidor.token`, gere um desafio aleatório (recomendado: 32 bytes em hex minúsculo; aceito: 32 a 128 caracteres hex), chame `GET http://127.0.0.1:<porta>/actuator/instancia?desafio=<desafio>` e compare, em tempo constante, o `prova` do JSON com HMAC-SHA256(chave = bytes UTF-8 do token, mensagem = bytes UTF-8 do desafio) em hex minúsculo. `status` já faz essa conferência. A variável `SAFIRA_INSTANCIA_TOKEN` é interna entre `iniciar` e o filho: não a defina.
+
+**Identidade do processo.** `status` e `parar` só tomam o PID gravado pelo servidor com o mesmo instante de início e, além dele, os argumentos `servidor executar` e `--modo <modo>` ou o mesmo executável `java` (ver [Servidor local](#servidor-local)); sob emulação (Rosetta, QEMU) valem os argumentos.
 
 ### Provisionamento
 
@@ -420,7 +431,7 @@ Cabe ao hubsaude CLI, antes de chamar o ciclo de vida:
 O hubsaude CLI **não** usa:
 
 - argumentos do Spring (`--server.port=...` e similares): use `--porta` e `--config`;
-- `/actuator/info`: o Safira expõe só o endpoint `health`;
+- `/actuator/info`: o Safira expõe só os endpoints `health` e `instancia`;
 - o subcomando oculto `servidor executar`: é interno, o processo filho de `iniciar`.
 
 ### Garantias
@@ -428,7 +439,7 @@ O hubsaude CLI **não** usa:
 - O servidor escuta só em `127.0.0.1`, sem autenticação, e o Actuator fica no mesmo conector. Não é implantação de produção.
 - Simulação sempre marcada: aviso no stderr de `iniciar` e issue "SIMULAÇÃO — sem validade jurídica ICP-Brasil" no `OperationOutcome` de sucesso de `POST /validar`. A resposta de `POST /assinar` não traz marca (o membro `simulacao` existe só na saída de `safira assinar`). Uma assinatura simulada é recusada (`CERT.NOT-ICP-BRASIL`) no modo `icpbrasil`.
 - O stdout traz só o JSON de status; logs e erros vão para o stderr.
-- Um servidor por modo e diretório de estado; PID reaproveitado nunca encerra processo alheio.
+- Um servidor por modo e diretório de estado; PID reaproveitado nunca encerra processo alheio, e um processo que ocupe a porta sem a prova de instância nunca é dado como `UP`.
 
 ## Build e testes
 
