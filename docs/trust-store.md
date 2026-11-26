@@ -21,11 +21,28 @@ oficial. Sem isso, não há como distinguir uma cadeia legítima de uma forjada.
 
 ## Papel dentro do Safira
 
-A lib expõe beans Spring (`TrustStoreService`, `RevocationService`,
-`CertificateChainResolver`) que os steps de `safira-steps` consomem diretamente,
-notadamente nos steps de validação de cadeia PKIX e de revogação (OCSP/CRL) das
-pipelines de assinatura e validação. O Safira não implementa nenhuma lógica própria
-de download, cache ou verificação de cadeia: tudo isso é responsabilidade da lib.
+A lib baixa, guarda em cache e atualiza o acervo. O `safira-app` a liga aos steps
+por uma porta de confiança (`FonteDeConfianca`), implementada por
+`FonteDeConfiancaIcpBrasil` sobre o material da lib (`TrustMaterialSource`): raízes
+e ACs intermediárias do acervo. Os steps de `safira-steps` não usam a lib
+diretamente.
+
+Cadeia, revogação (OCSP/CRL) e carimbo do tempo são decididos pelo EU DSS, com as
+raízes do acervo como âncoras e as ACs do acervo junto com o `x5c` para montar a
+cadeia (sem AIA). A política de download da lib
+(`icpbrasil-truststore.download-policy.*`) também filtra os destinos que o DSS
+consulta. O Safira não implementa download nem cache do acervo: isso é
+responsabilidade da lib.
+
+### Modos `icpbrasil` e `simulacao`
+
+| Modo | Fonte de confiança | Rede |
+|---|---|---|
+| `icpbrasil` (`safira-app`, CLI e `safira servidor` no modo `icpbrasil`) | acervo ICP-Brasil da lib | exige: download do acervo e OCSP/CRL |
+| `simulacao` (`safira-simulador`, CLI e `safira servidor` no modo `simulacao`) | PKI simulada (`FonteDeConfiancaSimulada`), **sem validade jurídica ICP-Brasil** | não usa: funciona offline |
+
+O modo `simulacao` não usa o acervo ICP-Brasil nem a lib. Veja
+[Modo simulação](../README.md#modo-simulação).
 
 ## O que o Safira configura
 
@@ -80,6 +97,10 @@ sobre o certificado individual de quem assina um documento: a validade e a
 revogação do certificado do signatário são verificadas a cada assinatura/validação,
 não por um monitoramento contínuo.
 
+O agendador roda no `safira-app` e no `safira servidor` (modo `icpbrasil`). Em
+`safira assinar` e `safira validar` ele fica desligado: o acervo é sincronizado com
+o ITI a cada execução.
+
 ## Observabilidade
 
 A auto-configuração da lib **pode** expor um health indicator (`trustStoreCache`)
@@ -96,8 +117,30 @@ Spring Boot 3: a introspecção do bean tentaria carregar
 `TrustStoreCacheHealthIndicator`, que implementa uma interface inexistente no
 classpath, e derruba o contexto na subida. Hoje, com a versão 0.0.1 da lib, não há
 como observar o estado detalhado do acervo (`VALID`/`CRITICAL`/`EXPIRED`/
-`UNAVAILABLE`) via HTTP; só os endpoints genéricos do Actuator
-(`health`/`readiness`/`liveness`) funcionariam, sem esse detalhe.
+`UNAVAILABLE`) via HTTP. Por isso o `application.yml` deixa o `trustStoreCache` de
+fora.
+
+No lugar dele, o Safira registra o indicador próprio `fonteDeConfianca`
+(`FonteDeConfiancaHealthIndicator`, no `safira-rest`). O grupo readiness do
+`application.yml` o inclui:
+
+```yaml
+management:
+  endpoint:
+    health:
+      group:
+        readiness:
+          include: readinessState,fonteDeConfianca
+```
+
+| Estado | Quando |
+|---|---|
+| `DOWN` | sem acervo vigente, inclusive acervo sem raiz que o EU DSS consiga usar |
+| `UP` | acervo vigente; detalhes `geracao`, `raizes`, `intermediarias` e `ignorados` |
+
+Assim, `GET /actuator/health/readiness` só responde `UP` com acervo utilizável. Os
+detalhes não aparecem na resposta HTTP com a configuração padrão do Actuator
+(`show-details` não é configurado).
 
 Se uma versão futura da lib atualizar esse indicator para o Actuator do Spring
 Boot 4, o significado de cada estado e o que fazer em caso de `CRITICAL`/`EXPIRED`
@@ -106,15 +149,16 @@ está no
 
 ## Para desenvolvimento local
 
-Na primeira subida, a lib baixa o acervo do ITI pela rede: isso exige
+No modo `icpbrasil`, a primeira subida baixa o acervo do ITI pela rede: isso exige
 conectividade de saída. Se a rede falhar, a aplicação não sobe (comportamento
 *fail-fast*, configurável via `icpbrasil-truststore.bootstrap.fail-fast`, mas manter
-`true` é o recomendado mesmo em dev). Não há, hoje, um modo "offline" ou um acervo
-de exemplo embutido: isso é uma dependência real de rede para qualquer ambiente,
-incluindo local.
+`true` é o recomendado mesmo em dev). Não há acervo de exemplo embutido.
+
+Sem rede ou sem certificado ICP-Brasil, use o modo `simulacao`: ele não usa o
+acervo e funciona offline, mas as assinaturas não têm validade jurídica.
 
 Essa dependência de rede não termina na subida: a cada assinatura/validação, a
-pipeline também consulta AIA, OCSP e CRL dos endpoints específicos da AC emissora
+pipeline também consulta OCSP e CRL dos endpoints específicos da AC emissora
 do certificado em questão, endpoints diferentes do `acraiz.icpbrasil.gov.br` usado
 só para o acervo. Em rede com proxy/firewall restritivo, é comum a subida funcionar
 normalmente e só uma chamada de assinatura/validação falhar depois, por não
@@ -123,4 +167,5 @@ alcançar esses outros endpoints.
 Lembre também que `SAFIRA_TRUSTSTORE_DIR` precisa apontar para um diretório
 gravável pelo seu usuário: o valor versionado no `application.yml`
 (`/var/safira/icpbrasil-truststore`) normalmente não é, em uma máquina de
-desenvolvimento comum.
+desenvolvimento comum. A CLI (`safira assinar`/`validar` e `safira servidor`) usa
+outro padrão: `${user.home}/.safira/icpbrasil-truststore`.

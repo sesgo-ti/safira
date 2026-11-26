@@ -14,9 +14,10 @@ assinatura e validação. Para referência de módulos, pipelines e endpoints, v
 - Acesso de rede de saída, em dois momentos diferentes:
   - na subida da aplicação, para a biblioteca `icpbrasil-truststore` baixar o acervo
     oficial de `acraiz.icpbrasil.gov.br` (ITI);
-  - durante o processamento de cada assinatura/validação, para resolver a cadeia do
-    certificado (AIA) e consultar revogação (OCSP/CRL), endpoints de cada AC
-    individual, não só do ITI. Em rede com proxy/firewall restritivo, isso costuma
+  - durante o processamento de cada assinatura/validação, para consultar
+    revogação (OCSP/CRL), endpoints de cada AC individual, não só do ITI.
+    A cadeia não é resolvida por AIA: ela é montada pelo `x5c` e pelas ACs do
+    acervo. Em rede com proxy/firewall restritivo, isso costuma
     aparecer como falha de revogação durante uma chamada, não na subida da
     aplicação; vale testar os dois cenários separadamente.
 
@@ -28,8 +29,8 @@ cd safira
 ./mvnw verify
 ```
 
-Isso compila os quatro módulos (`safira-engine`, `safira-jades`, `safira-steps`,
-`safira-rest`) e roda a suíte de testes padrão (os testes de integração com
+Isso compila todos os módulos (`safira-engine`, `safira-testkit`, `safira-jades`,
+`safira-steps`, `safira-rest`, `safira-app`, `safira-simulador`, `safira-cli`) e roda a suíte de testes padrão (os testes de integração com
 certificado real, marcados com `@Tag("integration")`, não rodam aqui; veja a seção
 9). Se `verify` terminar em `BUILD SUCCESS`, o ambiente está pronto para o próximo
 passo.
@@ -37,8 +38,9 @@ passo.
 ## 3. O que falta configurar antes de subir
 
 As propriedades do Safira são configuração Spring Boot padrão: ficam no
-`application.yml` da aplicação que você está rodando (hoje, isso é o módulo
-`safira-rest`, em `modules/safira-rest/src/main/resources/application.yml`). Esse
+`application.yml` da aplicação que você está rodando (a aplicação de produção é o
+módulo `safira-app`, em `modules/safira-app/src/main/resources/application.yml`;
+o `safira-rest` é biblioteca, sem `main`). Esse
 arquivo já vem com defaults razoáveis para quase tudo, **exceto um bloco que é
 obrigatório e vem vazio**:
 
@@ -90,8 +92,8 @@ suporte a PKCS#11, que ainda não foi implementado.
 ### Preenchendo a allowlist
 
 Antes de editar o YAML, vale entender **por que** essa configuração existe. A
-validação de cadeia (feita pela lib `icpbrasil-truststore`, veja
-[`docs/trust-store.md`](trust-store.md)) já confirma que o certificado é
+validação de cadeia (feita pelo EU DSS sobre o acervo carregado pela lib
+`icpbrasil-truststore`, veja [`docs/trust-store.md`](trust-store.md)) já confirma que o certificado é
 genuíno e não revogado, mas isso é verdade para qualquer certificado
 ICP-Brasil válido do país, de qualquer pessoa ou organização. A allowlist é
 uma segunda camada, decidida por quem configura a instância: ela restringe
@@ -277,15 +279,17 @@ safira:
         issuer-sha256: "a1b2c3...<64 hex minúsculo>"
 ```
 
-Adicione essa entrada no `application.yml` da aplicação (hoje,
-`modules/safira-rest/src/main/resources/application.yml`), ou sobreponha via um
+Adicione essa entrada no `application.yml` da aplicação
+(`modules/safira-app/src/main/resources/application.yml`), ou sobreponha via um
 profile/arquivo externo/variável de ambiente, se preferir não versionar o valor.
+Para a CLI (passo 5), grave a entrada num YAML próprio, por exemplo
+`allowlist.yml`, e passe-o por `--config`.
 
 ## 5. Subindo a aplicação
 
 ```bash
-./mvnw install -pl modules/safira-rest -am -DskipTests
-./mvnw -f modules/safira-rest/pom.xml spring-boot:run
+./mvnw install -pl modules/safira-app -am -DskipTests
+./mvnw -f modules/safira-app/pom.xml spring-boot:run
 ```
 
 O primeiro comando instala as dependências dos outros módulos no seu repositório
@@ -293,9 +297,33 @@ Maven local; só precisa ser repetido quando elas mudarem, não a cada subida.
 (Rodar `spring-boot:run` direto com `-pl ... -am` falha com "Unable to find a
 suitable main class": é uma particularidade do Maven com múltiplos módulos.)
 
-Na primeira subida, a biblioteca `icpbrasil-truststore` baixa o acervo oficial de
-Autoridades Certificadoras do ITI antes de aceitar tráfego: isso exige rede e pode
-levar alguns segundos. Se o download falhar, a aplicação encerra.
+A aplicação é o `SafiraApplication` do `safira-app` e escuta na porta 8080. Na
+primeira subida, a biblioteca `icpbrasil-truststore` baixa o acervo oficial de
+Autoridades Certificadoras do ITI: isso exige rede e pode levar alguns segundos. A
+readiness (`/actuator/health/readiness`) só fica `UP` depois do download. Se o
+download falhar, a aplicação encerra.
+
+### Alternativa: servidor local pela CLI
+
+A CLI do Safira sobe a mesma API em segundo plano, em `127.0.0.1`, e só retorna
+quando a readiness fica `UP`. Detalhes em
+[Servidor local](../README.md#servidor-local).
+
+```bash
+./mvnw -DskipTests package
+J=$(ls modules/safira-cli/target/safira-cli-*-exec.jar)
+java -jar $J servidor iniciar --modo icpbrasil --config allowlist.yml
+java -jar $J servidor status --modo icpbrasil
+java -jar $J servidor parar --modo icpbrasil
+```
+
+- `iniciar` imprime um JSON com `estado` `UP` e a `url` da API
+  (`http://127.0.0.1:8080` no modo `icpbrasil`).
+- O acervo fica em `SAFIRA_TRUSTSTORE_DIR`; sem a variável, em
+  `~/.safira/icpbrasil-truststore`, gravável pelo seu usuário.
+- Se ainda não tem certificado, use `--modo simulacao`: PKI simulada, sem rede,
+  sem allowlist e **sem validade jurídica ICP-Brasil**, na porta 8081 (veja
+  [Modo simulação](../README.md#modo-simulação)).
 
 ## 6. Testando o fluxo de assinatura
 
@@ -371,7 +399,8 @@ jq . resposta-assinar.json
 
 `certificateChain` é a lista de certificados em Base64 **DER** (não PEM), um por
 entrada, do signatário para cima; o exemplo acima usa só o certificado-folha, que é
-suficiente quando a cadeia completa pode ser resolvida via AIA.
+suficiente quando as ACs intermediárias estão no acervo ICP-Brasil (o Safira não
+busca a cadeia por AIA).
 
 Uma resposta `200` com `{"signature": ..., "provenance": ...}` confirma o ciclo
 completo: validação de contexto → validação de cadeia PKIX → política de
@@ -422,7 +451,7 @@ curl -X POST http://localhost:8080/validar \
 | `FORMAT.INVALID-TIMESTAMP` em `/assinar` **ou** `/validar` | `referenceTimestamp` fora da janela de ±300s do relógio do servidor | Gerar o timestamp no momento da chamada (seções 6 e 7), não reusar um valor salvo |
 | `VALIDATION.POLICY-COMPLIANCE-FAILED` ("Nenhum Provenance.agent.who.identifier é integralmente igual...") | O `provenance.json` usado não tem um agente com a identidade exata do certificado (comum ao usar um certificado SE-S real com o `provenance.json` de exemplo, que traz CPF) | Passo 6 deste guia: trocar o agente pelo CNPJ/CPF do certificado usado |
 | Timeout/erro ao **subir**, mencionando ITI ou download | Sem rede de saída para `acraiz.icpbrasil.gov.br` | Verificar conectividade/proxy do ambiente |
-| Erro de revogação (`REVOCATION.*`) durante uma chamada, app já no ar | Sem rede de saída para o AIA/OCSP/CRL da AC específica do certificado (diferente do endpoint do ITI) | Verificar conectividade/proxy também para esses endpoints |
+| Erro de revogação (`REVOCATION.*`) durante uma chamada, app já no ar | Sem rede de saída para o OCSP/CRL da AC específica do certificado (diferente do endpoint do ITI) | Verificar conectividade/proxy também para esses endpoints |
 
 ## 9. Testes de integração com certificado ICP-Brasil real
 

@@ -47,7 +47,9 @@ Na assinatura (`pkix-chain-validation`, `tsa-token-verification`) e na validaç�
 
 ## API
 
-Os corpos são lidos crus (`application/json`) para preservar os tokens lexicais dos elementos FHIR `decimal`; membros JSON duplicados são rejeitados.
+Os corpos de `/assinar` e `/validar` são JSON, lidos crus para preservar os tokens lexicais dos elementos FHIR `decimal`; membros JSON duplicados são rejeitados. O `Content-Type` não é exigido: dele só se lê o `charset` (padrão UTF-8).
+
+O corpo tem limite de `safira.operational.security.max-bundle-size` + 4 MiB, conferido pelo `Content-Length` declarado e durante a leitura. Acima dele, `/assinar` e `/validar` respondem `413` com `OperationOutcome` (`code` `too-costly`, código `SECURITY.BUNDLE-SIZE-LIMIT-EXCEEDED`), antes de qualquer parse.
 
 ### `POST /assinar`
 
@@ -65,7 +67,7 @@ Os corpos são lidos crus (`application/json`) para preservar os tokens lexicais
 
 `signerCryptoMaterial.type`: `PEM` (`privateKeyBase64`, `password` opcional) ou `PKCS12`. `referenceTimestamp` deve estar a no máximo 300 s do relógio do servidor. `strategy`: `iat` (JAdES-B-B) ou `tsa` (JAdES-B-T).
 
-Resposta `200` (`application/fhir+json`): `{"signature": <Signature>, "provenance": <cópia do Provenance com a assinatura>}`. Falhas: `422` com `OperationOutcome` e o código do CodeSystem `situacao-excepcional-assinatura`.
+Resposta `200` (`application/fhir+json`): `{"signature": <Signature>, "provenance": <cópia do Provenance com a assinatura>}`, também no modo simulação (o membro `simulacao` existe só na saída de `safira assinar`). Falhas: `413` (corpo acima do limite) ou `422` com `OperationOutcome` e o código do CodeSystem `situacao-excepcional-assinatura`.
 
 ### `POST /validar`
 
@@ -79,7 +81,7 @@ Resposta `200` (`application/fhir+json`): `{"signature": <Signature>, "provenanc
 }
 ```
 
-Resposta `200` com `OperationOutcome` `VALIDATION.SUCCESS` ou `422` com o código da rejeição.
+Resposta `200` com `OperationOutcome` `VALIDATION.SUCCESS`, `413` (corpo acima do limite) ou `422` com o código da rejeição.
 
 ### `GET /versoes`
 
@@ -239,7 +241,7 @@ safira validar --signature s.json --bundle b.json --provenance p.json \
     [--politica <uri>] [--saida r.json] [--modo icpbrasil|simulacao] [--pki-dir DIR] [--timeout-acervo S] [--config extra.yml] [--verbose]
 ```
 
-- **Saída:** o stdout recebe só o JSON de resultado, sempre em UTF-8 (qualquer que seja a codificação do console, inclusive no Windows) — em `assinar`, o mesmo envelope `{"signature", "provenance"}` de `POST /assinar`; em `validar`, o `OperationOutcome`; em falha, o `OperationOutcome` com o código do IG. Logs, avisos e erros vão para o stderr; stack trace só no stderr e só com `--verbose`. `--saida` grava o JSON no arquivo (stdout vazio). Se o stdout recusar a escrita (ex.: pipe fechado), a saída é 1. Sem `--verbose`, o log do Spring fica desligado (a falha de partida vira uma linha `Erro: ...`).
+- **Saída:** o stdout recebe só o JSON de resultado, sempre em UTF-8 (qualquer que seja a codificação do console, inclusive no Windows) — em `assinar`, o mesmo envelope `{"signature", "provenance"}` de `POST /assinar` (no modo `simulacao`, mais o membro `simulacao`, ausente da resposta HTTP); em `validar`, o `OperationOutcome`; em falha, o `OperationOutcome` com o código do IG. Logs, avisos e erros vão para o stderr; stack trace só no stderr e só com `--verbose`. `--saida` grava o JSON no arquivo (stdout vazio). Se o stdout recusar a escrita (ex.: pipe fechado), a saída é 1. Sem `--verbose`, o log do Spring fica desligado (a falha de partida vira uma linha `Erro: ...`).
 - **Senha:** exatamente uma de `--senha-arquivo` (uma quebra de linha final é ignorada), `--senha-env` (nome da variável) ou `--senha-stdin` (primeira linha). **Não existe `--senha <valor>`**: a senha nunca vai na linha de comando (lista de processos, histórico); um `--senha` digitado é recusado (saída 3) sem ecoar o valor nem o argumento seguinte. A senha tem no máximo 1 KiB em qualquer origem; um arquivo de senha legível por grupo ou outros (POSIX) gera um aviso no stderr (`chmod 600`).
 - **Entrada:** existência e leitura dos arquivos, combinação de opções por modo e `--timeout-acervo` são conferidas antes de iniciar o Spring (no modo simulação, os arquivos dentro do diretório da PKI são conferidos depois da partida, que gera a PKI na primeira execução). Cada arquivo JSON precisa ser um único objeto UTF-8 sem membros duplicados (senão `FORMAT.JSON-MALFORMED`, saída 3). O tamanho é conferido antes da leitura e de novo na leitura (no máximo o limite + 1 byte): Bundle até `safira.operational.security.max-bundle-size` e todos os arquivos juntos até esse limite + 4 MiB, como o corpo da API (senão `SECURITY.BUNDLE-SIZE-LIMIT-EXCEEDED`, saída 3). A cadeia enviada é a do PKCS#12 (`--alias` é dispensável com uma só chave) e o instante de referência é o atual.
 - **Modos (um por processo, nunca misturados):** `icpbrasil` (padrão) usa o adaptador da icpbrasil-truststore do `safira-app` — acervo sincronizado com o ITI a cada execução, num diretório **persistente** entre execuções (`SAFIRA_TRUSTSTORE_DIR`, padrão `~/.safira/icpbrasil-truststore`); sem acervo, a operação devolve `CONFIG.TRUST-STORE-EMPTY` (saída 4). **Sem rede, cada comando espera o timeout do download** antes de responder: a CLI usa 30 s e uma tentativa (a lib usa 60 s e 3 tentativas), ajustável com `--timeout-acervo <30..300>` (`icpbrasil-truststore.network.download-timeout-seconds`; fora da faixa ou fora do modo `icpbrasil` → saída 3). A allowlist institucional (`safira.policy.accepted-certificate-policies`) e a `tsa-url` vêm de `--config`. `simulacao` usa a PKI simulada persistida do simulador (mesmo diretório, `~/.safira-simulador/pki`, ou `--pki-dir`), gerada na primeira execução, sem rede e sem a icpbrasil-truststore; o stderr avisa e a saída é marcada "SIMULAÇÃO — sem validade jurídica ICP-Brasil" (membro `simulacao` no envelope de `assinar`; issue informativa no `OperationOutcome` de sucesso de `validar`). Cada modo exclui as auto-configurações do outro com precedência sobre ambiente e propriedades de sistema, e a partida exige exatamente uma `FonteDeConfianca`, do tipo do modo; `--pki-dir` fora do modo `simulacao` é erro de uso.
@@ -305,12 +307,12 @@ safira simulador pki    [--pki-dir DIR]
 ```
 
 - **Endereço e porta:** sempre `127.0.0.1` (sem autenticação; para expor, use o JAR do app ou do simulador). O Actuator fica no mesmo conector: um `management.server.port` de `--config` ou do ambiente é anulado, e um `management.server.address` faz o Spring Boot recusar a partida (falha fechada, saída 3). Porta: `--porta`, senão `SAFIRA_PORT`, senão `8080` (`icpbrasil`) ou `8081` (`simulacao`), para que os dois modos rodem juntos. Porta ocupada → saída 3 com a mensagem `A porta P já está em uso em 127.0.0.1`.
-- **Estado:** `<estado-dir>/<modo>/` (padrão `SAFIRA_SERVIDOR_DIR` ou `~/.safira/servidor`), diretório `0700` com `servidor.properties` (PID, porta, modo, início do processo, log), `servidor.log` (stdout+stderr do servidor, recriado a cada início) e `operacao.lock`, todos `0600`. Um servidor por modo e diretório: `iniciar` com um servidor vivo sai com 3 (`já está em execução`); duas operações simultâneas no mesmo diretório também (trava). O PID só é tomado pelo servidor com identidade confirmada: mesmo instante de início **e** comando `servidor executar --modo <modo>`; início ou comando desconhecidos contam como não confirmados. Estado órfão (processo morto, PID vivo sem identidade confirmada — PID reaproveitado — ou `servidor.properties` ilegível) é removido sem erro por `iniciar`, `status` e `parar`, com um aviso no stderr, e **nenhum processo alheio é encerrado**. Qualquer falha depois do fork (gravar o estado, prontidão) encerra o filho.
-- **iniciar:** espera `GET /actuator/health/readiness` = 200 por até `--timeout` segundos (padrão 60 em `simulacao`, 300 em `icpbrasil`). Se o servidor morrer na partida, sai com 3 e mostra o fim do log; se não ficar pronto a tempo, o processo é encerrado, o estado removido e a saída é 4 (inconclusivo). Sucesso: saída 0 e o JSON de status (`UP`) no stdout. No Unix, o filho roda sob `nohup` e sobrevive ao fechamento do terminal.
-- **status:** JSON `{"modo","estado","pid","porta","url","inicio","log"}` com `estado` `UP` (readiness 200), `DOWN` (processo vivo, readiness não responde) ou `PARADO`; sem `--modo`, `{"servidores":[...]}` com os dois modos. Saída 0 sempre que o estado é determinado.
+- **Estado:** `<estado-dir>/<modo>/` (padrão `SAFIRA_SERVIDOR_DIR` ou `~/.safira/servidor`), diretório `0700` com `servidor.properties` (PID, porta, modo, início do processo, log), `servidor.log` (stdout+stderr do servidor, recriado a cada início) e `operacao.lock`, todos `0600`. Um servidor por modo e diretório: `iniciar` com um servidor vivo sai com 3 (`O servidor <modo> já está em execução (PID …, porta …)`); `iniciar` ou `parar` com outra operação em curso no mesmo diretório também sai com 3 (`Outra operação de 'safira servidor' está em andamento em <dir>`, trava em `operacao.lock`). O PID só é tomado pelo servidor com identidade confirmada, segundo o SO: mesmo instante de início (ao segundo) **e** mesmo executável `java` gravados na partida e, quando o SO fornece os argumentos completos, `servidor executar --modo <modo>` entre eles. No Windows os argumentos não são conferidos (o JDK não os fornece), e no Linux também não quando a linha de comando passa do limite lido de `/proc`. Início ou executável desconhecidos contam como não confirmados. Estado órfão (processo morto, PID vivo sem identidade confirmada — PID reaproveitado — ou `servidor.properties` ilegível) é removido sem erro por `iniciar`, `status` e `parar`, com um aviso no stderr, e **nenhum processo alheio é encerrado**. Qualquer falha depois do fork (gravar o estado, prontidão) encerra o filho.
+- **iniciar:** espera `GET /actuator/health/readiness` = 200 por até `--timeout` segundos (1 a 3600; padrão 60 em `simulacao`, 300 em `icpbrasil`). Se o servidor morrer na partida, sai com 3 e mostra a causa registrada no log; se não ficar pronto a tempo, o processo é encerrado, o estado removido e a saída é 4 (inconclusivo). Falha ao gravar o estado ou ao obter o instante de início do filho encerra o filho e sai com 1. Sucesso: saída 0 e o JSON de status (`UP`) no stdout. No Unix, o filho roda sob `nohup` e sobrevive ao fechamento do terminal.
+- **status:** JSON `{"modo","estado","pid","porta","url","inicio","log"}` (`inicio`: instante ISO-8601 em que `iniciar` subiu o servidor) com `estado` `UP` (readiness 200), `DOWN` (processo vivo, readiness não responde) ou `PARADO`; sem `--modo`, `{"servidores":[...]}` com os dois modos. Saída 0 sempre que o estado é determinado.
 - **parar:** SIGTERM (`ProcessHandle.destroy`, desligamento gracioso do Spring) e, após `--timeout` (padrão 30 s), encerramento forçado; remove o estado. Sem servidor, saída 0 (idempotente).
 - **Ociosidade:** `--ociosidade` ou `SAFIRA_IDLE_TIMEOUT` (`90s`, `30m`, `2h` ou ISO-8601 `PT30M`; padrão: desligada) encerra o servidor depois desse tempo sem requisições; as sondas em `/actuator/**` (inclusive `status`) não contam. O estado que fica é limpo como órfão no próximo comando.
-- **Modo `icpbrasil`:** acervo em `SAFIRA_TRUSTSTORE_DIR` (padrão `~/.safira/icpbrasil-truststore`, o mesmo da CLI); ao contrário de `assinar`/`validar` (sincronização só na execução, sem agendamento), o servidor é de longa duração e mantém o agendador de atualização do acervo do `safira-app` (log `Agendador do trust store iniciado`), para não envelhecer o acervo enquanto roda; allowlist institucional e `tsa-url` por `--config`. Configuração: `application.yml` do `safira-app` (no modo `simulacao`, mais o `application-simulador.yml`) e `--config`.
+- **Modo `icpbrasil`:** acervo em `SAFIRA_TRUSTSTORE_DIR` (padrão `${user.home}/.safira/icpbrasil-truststore`, o mesmo da CLI, e não o `/var/safira/...` do `safira-app`); ao contrário de `assinar`/`validar` (sincronização só na execução, sem agendamento), o servidor é de longa duração e mantém o agendador de atualização do acervo do `safira-app` (log `Agendador do trust store iniciado`), para não envelhecer o acervo enquanto roda; allowlist institucional e `tsa-url` por `--config`. Configuração: `application.yml` do `safira-app` (no modo `simulacao`, mais o `application-simulador.yml`) e `--config`.
 - **`safira simulador pki`:** gera a PKI simulada na primeira vez (ou reutiliza) e imprime em JSON os caminhos (`raiz`, `ac`, `signatario`, `revogado`, `senha` — o **caminho** do arquivo, nunca a senha), os aliases, a allowlist (`politicaOid`, `issuerSha256`) e a validade do signatário.
 
 Conferido à mão com o JAR (diretórios temporários; `pid`, instantes e caminhos variam):
@@ -339,7 +341,13 @@ java -jar $J servidor status --modo simulacao
 
 ## Integração com o hubsaude CLI
 
-Contrato estável para o [hubsaude CLI](https://github.com/sesgo-ti/hubsaude-cli) provisionar e comandar o Safira como componente local. O hubsaude **invoca a CLI do Safira por comando** (`java -jar`, com a `java` do seu JRE provisionado): `assinar` e `validar` funcionam **sem serviço rodando**, e o servidor local (`servidor iniciar|parar|status`) é **opcional**, para quem quer a API REST.
+Contrato estável entre o Safira e o [hubsaude CLI](https://github.com/sesgo-ti/hubsaude-cli), que provisiona o Safira na máquina do integrador e o comanda como componente local. Cada camada tem um dono e uma interface:
+
+| Camada | Dono | Interface |
+|---|---|---|
+| Servidor HTTP | Safira | `POST /assinar`, `POST /validar`, `GET /versoes`, `GET /actuator/health/readiness` e `GET /actuator/health/liveness`, só em `127.0.0.1` (ver [API](#api)) |
+| Ciclo de vida do servidor | CLI do Safira | `java -jar <jar> servidor iniciar\|status\|parar` (ver abaixo e [Servidor local](#servidor-local)) |
+| Provisionamento e experiência do integrador | hubsaude CLI | baixa o JAR e o JRE, gera a configuração, chama o ciclo de vida e a API HTTP |
 
 **Artefato por release:** `hubsaude-safira-X.Y.Z.jar`, o JAR executável da `safira-cli` (`safira-cli-X.Y.Z-exec.jar` renomeado; um único JAR com a CLI e os dois servidores, `icpbrasil` e `simulacao`), publicado com `checksums.txt` na release `hubsaude-safira-vX.Y.Z` de `sesgo-ti/hubsaude` (ver [Release](#release)). Entrada para o `release.json` do hubsaude (mesmo formato dos demais componentes):
 
@@ -352,26 +360,74 @@ Contrato estável para o [hubsaude CLI](https://github.com/sesgo-ti/hubsaude-cli
 }
 ```
 
-**Comandos** (`--modo icpbrasil|simulacao`; `simulacao` não exige certificado ICP-Brasil, rede nem allowlist; em `icpbrasil`, a allowlist institucional vai por `--config`):
+### Ciclo de vida
 
-| hubsaude | Safira (`J=hubsaude-safira-X.Y.Z.jar`) |
+Execute com a `java` do JRE provisionado:
+
+```bash
+java [-Duser.home=DIR] -jar hubsaude-safira-X.Y.Z.jar servidor iniciar --modo icpbrasil|simulacao --estado-dir DIR \
+    [--porta P] [--config ARQ.yml] [--timeout SEGUNDOS] [--ociosidade DURACAO]
+java [-Duser.home=DIR] -jar hubsaude-safira-X.Y.Z.jar servidor status --modo icpbrasil|simulacao --estado-dir DIR
+java [-Duser.home=DIR] -jar hubsaude-safira-X.Y.Z.jar servidor parar  --modo icpbrasil|simulacao --estado-dir DIR [--timeout SEGUNDOS]
+```
+
+| Opção | Efeito |
 |---|---|
-| `hubsaude signature sign ...` | `java -jar $J assinar ... --modo M [--config allowlist.yml]` |
-| `hubsaude signature verify ...` | `java -jar $J validar ... --modo M [--config allowlist.yml]` |
-| `hubsaude safira start` (opcional) | `java -jar $J servidor iniciar --modo M [--porta P] [--ociosidade D] [--config allowlist.yml]` |
-| `hubsaude safira status` | `java -jar $J servidor status [--modo M]` |
-| `hubsaude safira stop` | `java -jar $J servidor parar --modo M` |
-| `hubsaude safira pki` | `java -jar $J simulador pki` |
+| `--modo` | `icpbrasil` (acervo ICP-Brasil real) ou `simulacao` (PKI simulada, sem validade jurídica, sem rede). Um processo nunca mistura os modos. |
+| `--estado-dir DIR` | Base do estado; cada modo usa `DIR/<modo>/` (`servidor.properties`, `servidor.log`, `operacao.lock`). Passe sempre o mesmo `DIR` em `iniciar`, `status` e `parar`. |
+| `--porta P` | Porta em `127.0.0.1` (padrão `SAFIRA_PORT`, senão 8080 em `icpbrasil` e 8081 em `simulacao`). Porta ocupada: saída 3. |
+| `--config ARQ.yml` | YAML adicional da configuração do Spring (ex.: a allowlist). |
+| `--timeout SEGUNDOS` | Em `iniciar`: espera máxima pela readiness (1 a 3600; padrão 60 em `simulacao`, 300 em `icpbrasil`). Em `parar`: espera pelo desligamento gracioso antes de forçar (padrão 30). |
+| `--ociosidade DURACAO` | Encerra o servidor após esse tempo sem requisições (`90s`, `30m`, `2h` ou ISO-8601 `PT30M`; padrão `SAFIRA_IDLE_TIMEOUT`, senão desligada). |
 
-**Variáveis:** `HUBSAUDE_SAFIRA_PORT` → `--porta P` (equivale a `SAFIRA_PORT`; padrão 8080 `icpbrasil` e 8081 `simulacao`); `HUBSAUDE_IDLE_TIMEOUT` → `--ociosidade` (equivale a `SAFIRA_IDLE_TIMEOUT`; formatos `90s`, `30m`, `2h` ou ISO-8601). O hubsaude deve passar como argumento (a CLI não lê as variáveis `HUBSAUDE_*`). Diretórios de estado e acervo: `SAFIRA_SERVIDOR_DIR`, `SAFIRA_TRUSTSTORE_DIR`, `SAFIRA_SIMULADOR_DIRETORIO` (ou `--estado-dir`, `--pki-dir`).
+**Status.** `iniciar` só retorna com a readiness `UP` (saída 0) ou falha. `iniciar` e `status` imprimem no stdout um JSON de uma linha:
 
-**Códigos de saída** (os mesmos do hubsaude CLI; detalhes em [Códigos de saída](#códigos-de-saída)): `0` sucesso; `3` erro de uso ou configuração (inclui porta ocupada e servidor já em execução); `4` inconclusivo, repetir mais tarde (inclui servidor que não ficou pronto a tempo); `6` reprovação definitiva da assinatura; `1` erro interno. O `servidor status` sai com `0` sempre que o estado é determinado: o estado vai no JSON do stdout (`UP`, `DOWN` ou `PARADO`), não no código. `servidor parar` é idempotente (`0` sem servidor). `servidor iniciar` só retorna com a readiness `UP` (saída `0` e o JSON de status) ou falha; o `url` do JSON é a base da API (`/assinar`, `/validar`).
+```json
+{"modo":"simulacao","estado":"UP","pid":94293,"porta":8081,"url":"http://127.0.0.1:8081","inicio":"2026-11-26T16:40:28.123Z","log":"DIR/simulacao/servidor.log"}
+```
 
-**Garantias:**
+| Campo | Conteúdo |
+|---|---|
+| `modo` | `icpbrasil` ou `simulacao` |
+| `estado` | `UP` (readiness 200), `DOWN` (processo vivo, readiness não responde 200) ou `PARADO` |
+| `pid`, `porta` | processo e porta do servidor |
+| `url` | base da API (`http://127.0.0.1:<porta>`) |
+| `inicio` | instante ISO-8601 em que `iniciar` subiu o servidor |
+| `log` | arquivo com stdout e stderr do servidor |
+
+Com `estado` `PARADO`, só vêm `modo` e `estado`; `parar` acrescenta o `pid` encerrado, quando havia servidor.
+
+**Códigos de saída:**
+
+| Exit | Significado |
+|---|---|
+| `0` | Sucesso. `status` sai com 0 sempre que o estado é determinado (o estado vai no JSON, não no código); `parar` sem servidor também (idempotente). |
+| `1` | Erro interno (ex.: falha ao gravar o estado; o filho é encerrado). |
+| `3` | Erro de uso: opção inválida, `--config` ilegível, porta ocupada, servidor que terminou na partida, `O servidor <modo> já está em execução (…)` e `Outra operação de 'safira servidor' está em andamento em <dir>.` |
+| `4` | Inconclusivo, repetir mais tarde: a readiness não ficou `UP` dentro do `--timeout` (o filho é encerrado e o estado removido). |
+
+As mensagens de erro vão para o stderr.
+
+### Provisionamento
+
+Cabe ao hubsaude CLI, antes de chamar o ciclo de vida:
+
+- **JAR e JRE:** baixar o artefato da release (conferir o `sha256`) e um JRE 21.
+- **Allowlist:** no modo `icpbrasil`, gerar o YAML com `safira.policy.accepted-certificate-policies` (e, para `strategy` `tsa`, `safira.policy.tsa-policies` e `safira.operational.verification.tsa-url`) e passá-lo por `--config`. Sem allowlist, toda operação responde `CONFIG.INVALID-PARAMETER`. No modo `simulacao`, a allowlist vem da própria PKI simulada.
+- **Acervo:** definir `SAFIRA_TRUSTSTORE_DIR` no ambiente do processo. O servidor `icpbrasil` guarda ali o acervo ICP-Brasil (padrão `${user.home}/.safira/icpbrasil-truststore`). O filho herda o ambiente.
+- **Isolamento:** passar `-Duser.home=DIR` para isolar os padrões derivados do diretório do usuário (acervo, PKI simulada em `${user.home}/.safira-simulador/pki`). O filho recebe o mesmo `user.home`.
+
+O hubsaude CLI **não** usa:
+
+- argumentos do Spring (`--server.port=...` e similares): use `--porta` e `--config`;
+- `/actuator/info`: o Safira expõe só o endpoint `health`;
+- o subcomando oculto `servidor executar`: é interno, o processo filho de `iniciar`.
+
+### Garantias
+
 - O servidor escuta só em `127.0.0.1`, sem autenticação, e o Actuator fica no mesmo conector. Não é implantação de produção.
-- Simulação sempre marcada: aviso no stderr, membro `simulacao` no envelope de `assinar` e issue "SIMULAÇÃO — sem validade jurídica ICP-Brasil" em `validar`. Um processo nunca mistura os modos.
-- A senha nunca vai por argumento: use `--senha-arquivo`, `--senha-env` ou `--senha-stdin` (`--senha` é recusado com saída 3).
-- O stdout traz só o JSON de resultado; logs e erros vão para o stderr.
+- Simulação sempre marcada: aviso no stderr de `iniciar` e issue "SIMULAÇÃO — sem validade jurídica ICP-Brasil" no `OperationOutcome` de sucesso de `POST /validar`. A resposta de `POST /assinar` não traz marca (o membro `simulacao` existe só na saída de `safira assinar`). Uma assinatura simulada é recusada (`CERT.NOT-ICP-BRASIL`) no modo `icpbrasil`.
+- O stdout traz só o JSON de status; logs e erros vão para o stderr.
 - Um servidor por modo e diretório de estado; PID reaproveitado nunca encerra processo alheio.
 
 ## Build e testes
