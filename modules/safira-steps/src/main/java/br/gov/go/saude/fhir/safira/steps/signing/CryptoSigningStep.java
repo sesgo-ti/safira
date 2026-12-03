@@ -48,6 +48,7 @@ import java.security.interfaces.RSAPublicKey;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.Enumeration;
+import java.util.List;
 
 import javax.security.auth.DestroyFailedException;
 
@@ -77,6 +78,8 @@ public class CryptoSigningStep implements SigningStep {
     public static final String SIGNATURE_KEY = "signature";
 
     private static final String PEM_ALIAS = "signatario";
+    private static final List<String> PEM_FIELDS = List.of("type", "privateKeyBase64", "password");
+    private static final List<String> PKCS12_FIELDS = List.of("type", "contentBase64", "password", "alias");
 
     // Instância própria: o provider não é registrado na JVM (a icpbrasil-truststore também não o registra).
     private static final Provider BOUNCY_CASTLE = new BouncyCastleProvider();
@@ -114,6 +117,12 @@ public class CryptoSigningStep implements SigningStep {
                                 + "Verifique se o step pkix-chain-validation foi executado."));
         PublicKey signerPublicKey = signerCertificate.getPublicKey();
 
+        try {
+            requireContent(material, context.getCryptoMaterialFields());
+        } catch (KeyLoadingException e) {
+            return StepResult.failure(getName(), e.code, e.getMessage(), context);
+        }
+
         try (LoadedKeyStoreToken token = openToken(material, signerCertificate)) {
             KSPrivateKeyEntry entry = selectEntry(token, material, signerPublicKey);
             PrivateKey privateKey = entry.getPrivateKey();
@@ -144,6 +153,40 @@ public class CryptoSigningStep implements SigningStep {
         } catch (KeyLoadingException e) {
             return StepResult.failure(getName(), e.code, e.getMessage(), context);
         }
+    }
+
+    /**
+     * Conteúdo do material ausente ({@code CONFIG.MISSING-PARAMETER}) ou recebido fora de string
+     * ({@code FORMAT.BASE64-INVALID}), conferido aqui, onde a carga da chave falharia: os erros dos steps anteriores
+     * mantêm a precedência. A mensagem cita o campo esperado e os nomes recebidos que não são do tipo.
+     */
+    private static void requireContent(CryptoMaterial material, List<String> received) throws KeyLoadingException {
+        String field;
+        String what;
+        List<String> known;
+        String type;
+        if (material instanceof CryptoMaterial.Pkcs12Material p12 && p12.contentBase64() == null) {
+            field = "contentBase64";
+            what = "o PKCS#12";
+            known = PKCS12_FIELDS;
+            type = "PKCS12";
+        } else if (material instanceof CryptoMaterial.PemMaterial pem && pem.privateKey() == null) {
+            field = "privateKeyBase64";
+            what = "a chave privada PEM";
+            known = PEM_FIELDS;
+            type = "PEM";
+        } else {
+            return;
+        }
+        String fields = "campos de " + type + ": " + String.join(", ", known);
+        if (received.contains(field)) {
+            throw new KeyLoadingException(SignatureExceptionCode.FORMAT_BASE64_INVALID, "signerCryptoMaterial." + field
+                    + " deve ser uma string: informe " + what + " em Base64 nesse campo (" + fields + ").");
+        }
+        List<String> unknown = received.stream().filter(name -> !known.contains(name)).toList();
+        String unrecognized = unknown.isEmpty() ? "" : "; não reconhecido: " + String.join(", ", unknown);
+        throw new KeyLoadingException(SignatureExceptionCode.CONFIG_MISSING_PARAMETER, "signerCryptoMaterial." + field
+                + " ausente: informe " + what + " em Base64 nesse campo (" + fields + unrecognized + ").");
     }
 
     private byte[] sign(LoadedKeyStoreToken token, DSSPrivateKeyEntry entry, byte[] signingInputBytes) {

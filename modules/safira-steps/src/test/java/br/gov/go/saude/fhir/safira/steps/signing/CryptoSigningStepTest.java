@@ -37,6 +37,7 @@ import java.security.cert.X509Certificate;
 import java.security.spec.ECGenParameterSpec;
 import java.util.Base64;
 import java.util.Date;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -228,6 +229,57 @@ class CryptoSigningStepTest {
         var result = step.execute(context);
 
         assertFailure(result, SignatureExceptionCode.CRYPTO_KEY_INACCESSIBLE);
+    }
+
+    // ===== Conteúdo do material ausente ou fora de string (corpo da API) =====
+
+    private static StepResult.Failure<SigningContext> failure(StepResult<SigningContext> result) {
+        assertInstanceOf(StepResult.Failure.class, result);
+        return (StepResult.Failure<SigningContext>) result;
+    }
+
+    @Test
+    void shouldReturnMissingParameterNamingUnknownFieldWhenPkcs12ContentIsAbsent() throws Exception {
+        KeyPair keys = generateRsaKeyPair(2048);
+        X509Certificate cert = selfSign(keys, "CN=Test");
+        var context = contextWith(new CryptoMaterial.Pkcs12Material(null, "s", "a"), cert,
+                "data".getBytes(StandardCharsets.UTF_8)).toBuilder()
+                .cryptoMaterialFields(List.of("type", "content", "password", "alias")).build();
+
+        var failure = failure(step.execute(context));
+
+        assertEquals(SignatureExceptionCode.CONFIG_MISSING_PARAMETER, failure.code());
+        assertEquals("signerCryptoMaterial.contentBase64 ausente: informe o PKCS#12 em Base64 nesse campo (campos de"
+                + " PKCS12: type, contentBase64, password, alias; não reconhecido: content).", failure.diagnostics());
+    }
+
+    @Test
+    void shouldReturnBase64InvalidWhenPkcs12ContentWasReceivedAsNonString() throws Exception {
+        KeyPair keys = generateRsaKeyPair(2048);
+        X509Certificate cert = selfSign(keys, "CN=Test");
+        var context = contextWith(new CryptoMaterial.Pkcs12Material(null, "s", "a"), cert,
+                "data".getBytes(StandardCharsets.UTF_8)).toBuilder()
+                .cryptoMaterialFields(List.of("type", "contentBase64", "password", "alias")).build();
+
+        var failure = failure(step.execute(context));
+
+        assertEquals(SignatureExceptionCode.FORMAT_BASE64_INVALID, failure.code());
+        assertEquals("signerCryptoMaterial.contentBase64 deve ser uma string: informe o PKCS#12 em Base64 nesse campo"
+                + " (campos de PKCS12: type, contentBase64, password, alias).", failure.diagnostics());
+    }
+
+    @Test
+    void shouldReturnMissingParameterWhenPemKeyIsAbsentWithoutReceivedFields() throws Exception {
+        KeyPair keys = generateRsaKeyPair(2048);
+        X509Certificate cert = selfSign(keys, "CN=Test");
+        var context = contextWith(new CryptoMaterial.PemMaterial(null, null), cert,
+                "data".getBytes(StandardCharsets.UTF_8));
+
+        var failure = failure(step.execute(context));
+
+        assertEquals(SignatureExceptionCode.CONFIG_MISSING_PARAMETER, failure.code());
+        assertEquals("signerCryptoMaterial.privateKeyBase64 ausente: informe a chave privada PEM em Base64 nesse campo"
+                + " (campos de PEM: type, privateKeyBase64, password).", failure.diagnostics());
     }
 
     // ===== Base64Url sem padding =====
