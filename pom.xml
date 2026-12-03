@@ -61,7 +61,7 @@
 
         <!-- 1.84+: corrige CVE-2025-14813 (crítica), CVE-2026-5588 e CVE-2026-0636.
              1.86 é override deliberado sobre a 1.85 usada pelo DSS 6.5 (DSS-3957), alinhado à icpbrasil-truststore 0.0.3 -->
-        <bouncycastle.version>1.86</bouncycastle.version>
+        <bouncycastle.version>1.87</bouncycastle.version>
         <dss.version>6.5</dss.version>
         <icpbrasil-truststore.version>0.0.3</icpbrasil-truststore.version>
         <netty.version>4.2.17.Final</netty.version>
