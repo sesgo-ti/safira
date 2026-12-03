@@ -120,6 +120,14 @@ class SignedContentRulesTest {
     }
 
     @Test
+    void shouldKeepGenericMessageWhenFullUrlIsNotUuidUrnOrAbsent() {
+        assertThat(violation(bundle(entry("Patient/paciente-1", PATIENT)), provenance(U1)).diagnostics())
+                .isEqualTo("Bundle.entry.fullUrl ausente ou fora do formato urn:uuid: RFC 4122 em minúsculas: Patient/paciente-1");
+        assertThat(violation(bundle("{\"resource\":" + PATIENT + "}"), provenance(U1)).diagnostics())
+                .isEqualTo("Bundle.entry.fullUrl ausente ou fora do formato urn:uuid: RFC 4122 em minúsculas: null");
+    }
+
+    @Test
     void shouldExplainRfc4122InsteadOfLowercaseWhenFullUrlIsNilUuid() {
         PolicyViolation violation = violation(bundle(entry(NIL, PATIENT)), provenance(NIL));
 
