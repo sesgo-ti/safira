@@ -51,6 +51,13 @@ class SignedContentRulesTest {
                 .map(PolicyViolation::code);
     }
 
+    private static PolicyViolation violation(String bundle, String provenance) {
+        return SignedContentRules.check(LosslessJson.parseObject(bundle), LosslessJson.parseObject(provenance), LIMITS)
+                .orElseThrow();
+    }
+
+    static final String NIL = "urn:uuid:00000000-0000-0000-0000-000000000000";
+
     @Test
     void shouldAcceptConformingContent() {
         assertThat(check(bundle(entry(U1, PATIENT)), provenance(U1))).isEmpty();
@@ -85,6 +92,41 @@ class SignedContentRulesTest {
 
         assertThat(check(bundle(entry(U1, PATIENT)), provenance(upper)))
                 .contains(SignatureExceptionCode.FORMAT_PROVENANCE_TARGET_INVALID);
+    }
+
+    @Test
+    void shouldExplainRfc4122InsteadOfLowercaseWhenTargetIsNilUuid() {
+        PolicyViolation violation = violation(bundle(entry(U1, PATIENT)), provenance(NIL));
+
+        assertThat(violation.code()).isEqualTo(SignatureExceptionCode.FORMAT_PROVENANCE_TARGET_INVALID);
+        assertThat(violation.diagnostics())
+                .isEqualTo("Provenance.target.reference com UUID fora da RFC 4122 (versão 1 a 8 e variante 8, 9, a ou b"
+                        + " no 1º dígito do 4º grupo; o UUID nulo não é aceito): " + NIL);
+    }
+
+    @Test
+    void shouldPointToUppercaseWhenTargetHasUppercaseLetters() {
+        String upper = "urn:uuid:3FA85F64-5717-4562-B3FC-2C963F66AFA6";
+
+        assertThat(violation(bundle(entry(U1, PATIENT)), provenance(upper)).diagnostics())
+                .isEqualTo("Provenance.target.reference com letras maiúsculas (a política exige urn:uuid: em minúsculas): "
+                        + upper);
+    }
+
+    @Test
+    void shouldKeepFormatMessageWhenTargetIsNotUuidUrn() {
+        assertThat(violation(bundle(entry(U1, PATIENT)), provenance("Patient/paciente-1")).diagnostics())
+                .isEqualTo("Provenance.target.reference fora do formato urn:uuid: RFC 4122 em minúsculas: Patient/paciente-1");
+    }
+
+    @Test
+    void shouldExplainRfc4122InsteadOfLowercaseWhenFullUrlIsNilUuid() {
+        PolicyViolation violation = violation(bundle(entry(NIL, PATIENT)), provenance(NIL));
+
+        assertThat(violation.code()).isEqualTo(SignatureExceptionCode.FORMAT_BUNDLE_MALFORMED);
+        assertThat(violation.diagnostics())
+                .isEqualTo("Bundle.entry.fullUrl com UUID fora da RFC 4122 (versão 1 a 8 e variante 8, 9, a ou b"
+                        + " no 1º dígito do 4º grupo; o UUID nulo não é aceito): " + NIL);
     }
 
     @Test

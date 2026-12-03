@@ -21,9 +21,11 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 /**
  * Regras estruturais do conteúdo assinado da política 0.2.0 (C1–C5; criar 1.4–1.9;
@@ -31,6 +33,9 @@ import java.util.Set;
  */
 public final class SignedContentRules {
 
+    /** {@code urn:uuid:} com UUID na forma 8-4-4-4-12, em qualquer caixa e sem conferir versão nem variante. */
+    private static final Pattern UUID_URN_ANY_CASE = Pattern.compile(
+            "^urn:uuid:\\p{XDigit}{8}-\\p{XDigit}{4}-\\p{XDigit}{4}-\\p{XDigit}{4}-\\p{XDigit}{12}$");
     private static final Set<String> REFERENCE_MEMBERS = Set.of("reference", "type", "identifier", "display", "extension", "id");
 
     private SignedContentRules() {
@@ -108,7 +113,7 @@ public final class SignedContentRules {
             String fullUrl = entry.string("fullUrl").orElse(null);
             if (fullUrl == null || !Policy020.LOWERCASE_UUID_URN.matcher(fullUrl).matches()) {
                 return fail(SignatureExceptionCode.FORMAT_BUNDLE_MALFORMED,
-                        "Bundle.entry.fullUrl ausente ou fora do formato urn:uuid: RFC 4122 em minúsculas: " + fullUrl);
+                        invalidUuidUrn("Bundle.entry.fullUrl", "ausente ou fora do formato", fullUrl));
             }
             if (entries.putIfAbsent(fullUrl, entry) != null) {
                 return fail(SignatureExceptionCode.FORMAT_DUPLICATE_FULLURL, "Bundle.entry.fullUrl duplicado: " + fullUrl);
@@ -130,7 +135,7 @@ public final class SignedContentRules {
             String reference = item instanceof JsonObject ref ? ref.string("reference").orElse(null) : null;
             if (reference == null || !Policy020.LOWERCASE_UUID_URN.matcher(reference).matches()) {
                 return fail(SignatureExceptionCode.FORMAT_PROVENANCE_TARGET_INVALID,
-                        "Provenance.target.reference fora do formato urn:uuid: em minúsculas: " + reference);
+                        invalidUuidUrn("Provenance.target.reference", "fora do formato", reference));
             }
             if (!seen.add(reference)) {
                 return fail(SignatureExceptionCode.FORMAT_PROVENANCE_TARGET_DUPLICATE,
@@ -142,6 +147,21 @@ public final class SignedContentRules {
                     "Provenance.target excede o limite de " + limits.maxEntriesBundle() + " entradas.");
         }
         return Optional.empty();
+    }
+
+    /**
+     * Diz por que {@code value} não casa com {@link Policy020#LOWERCASE_UUID_URN}: forma, maiúsculas ou
+     * versão/variante fora da RFC 4122 (ex.: o UUID nulo, já em minúsculas).
+     */
+    private static String invalidUuidUrn(String field, String formatProblem, String value) {
+        if (value != null && UUID_URN_ANY_CASE.matcher(value).matches()) {
+            if (!value.equals(value.toLowerCase(Locale.ROOT))) {
+                return field + " com letras maiúsculas (a política exige urn:uuid: em minúsculas): " + value;
+            }
+            return field + " com UUID fora da RFC 4122 (versão 1 a 8 e variante 8, 9, a ou b no 1º dígito do 4º grupo;"
+                    + " o UUID nulo não é aceito): " + value;
+        }
+        return field + " " + formatProblem + " urn:uuid: RFC 4122 em minúsculas: " + value;
     }
 
     private static List<String> targets(JsonObject provenance) {
