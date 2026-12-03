@@ -5,9 +5,11 @@
 
 package br.gov.go.saude.fhir.safira.rest;
 
+import br.gov.go.saude.fhir.safira.rest.log.AvisoOtherNameDss;
 import br.gov.go.saude.fhir.safira.testkit.PkiIcpSimulada;
 import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.LoggerContext;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
 import eu.europa.esig.dss.model.x509.CertificateToken;
@@ -22,6 +24,7 @@ import java.security.cert.X509Certificate;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.tuple;
 
 /**
  * O EU DSS espera listas de 2 itens em {@code X509Certificate#getSubjectAlternativeNames()}; o JDK entrega o otherName
@@ -88,5 +91,39 @@ class AvisoOtherNameDssTest {
         assertThat(eventos(Level.WARN)).extracting(ILoggingEvent::getFormattedMessage).containsExactly(
                 "Unable to load the alternative name. Reason : Invalid encoding!",
                 "Unable to extract SubjectAlternativeNames");
+    }
+
+    @Test
+    void shouldKeepSameSentenceAsWarningWhenItComesFromAnotherLogger() {
+        Logger outro = (Logger) LoggerFactory.getLogger("br.gov.go.saude.fhir.safira.rest.OutroLogger");
+        ListAppender<ILoggingEvent> doOutro = new ListAppender<>();
+        doOutro.start();
+        outro.addAppender(doOutro);
+        try {
+            outro.warn(AVISO);
+        } finally {
+            outro.detachAppender(doOutro);
+        }
+
+        assertThat(doOutro.list).extracting(ILoggingEvent::getLevel, ILoggingEvent::getFormattedMessage)
+                .containsExactly(tuple(Level.WARN, AVISO));
+    }
+
+    @Test
+    void shouldNotTouchSameSentenceAtInfoOrError() {
+        dss.info(AVISO);
+        dss.error(AVISO);
+
+        assertThat(eventos.list).extracting(ILoggingEvent::getLevel).containsExactly(Level.INFO, Level.ERROR);
+    }
+
+    @Test
+    void shouldKeepSingleFilterWhenInstalledTwice() {
+        LoggerContext contexto = (LoggerContext) LoggerFactory.getILoggerFactory();
+
+        AvisoOtherNameDss.instalar();
+        AvisoOtherNameDss.instalar();
+
+        assertThat(contexto.getTurboFilterList()).filteredOn(AvisoOtherNameDss.class::isInstance).hasSize(1);
     }
 }
