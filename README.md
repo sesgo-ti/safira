@@ -460,12 +460,34 @@ Relatório de cobertura (JaCoCo) por módulo em `modules/<módulo>/target/site/j
 
 Uma tag `vX.Y.Z` em commit da `main` dispara o workflow `release.yml`, que fixa a versão do pom a partir da tag, roda `./mvnw verify` e publica `hubsaude-safira-X.Y.Z.jar` com `checksums.txt` na release `hubsaude-safira-vX.Y.Z` de `sesgo-ti/hubsaude`. O asset é o JAR executável da `safira-cli` (`modules/safira-cli/target/safira-cli-X.Y.Z-exec.jar`, conferido como fat jar do Spring Boot com `Start-Class` da CLI): a CLI e os servidores `icpbrasil` e `simulacao` num só arquivo. É de lá que o [hubsaude-cli](https://github.com/sesgo-ti/hubsaude-cli) provisiona o Safira, depois que a versão entra no manifesto dele (ver [Integração com o hubsaude CLI](#integração-com-o-hubsaude-cli)). Republicar a mesma versão com os mesmos bytes é no-op; com bytes diferentes, falha.
 
+**Antes da tag:**
+- o commit está na `main`, com o CI verde;
+- a versão é 0.2.1 ou maior: é a mínima que o hubsaude-cli aceita;
+- os testes de contrato do hubsaude-cli passam contra o JAR gerado desse commit (`HUBSAUDE_SAFIRA_JAR=<jar> hubsaude safira start`, `status` e `stop`).
+
+**Publicar:**
+
 ```bash
-git tag -a v0.2.0 -m "safira 0.2.0"
-git push origin v0.2.0
+git switch main && git pull --ff-only
+git tag -a v0.2.1 -m "safira 0.2.1"
+git push origin v0.2.1
 ```
 
-A publicação exige o secret `HUBSAUDE_DIST_TOKEN` no environment `hubsaude-distribution`, com deployment policy restrita a tags `v*.*.*`.
+O job de publicação espera a aprovação dos revisores do environment `hubsaude-distribution`, na execução do workflow no Actions. O environment guarda o secret `HUBSAUDE_DIST_TOKEN` e só aceita tags `v*.*.*`.
+
+**Conferir**, sem autenticação:
+
+```bash
+base=https://github.com/sesgo-ti/hubsaude/releases/download/hubsaude-safira-v0.2.1
+curl -fsSLO "$base/checksums.txt" && curl -fsSLO "$base/hubsaude-safira-0.2.1.jar"
+sha256sum -c checksums.txt
+```
+
+**Depois:** a versão só chega ao hubsaude CLI quando entra no manifesto dele (`--safira X.Y.Z` no script de sincronização do `release.json`).
+
+**Se der errado:**
+- falha antes da publicação (build, testes, token): corrija e rode o workflow de novo; nada foi publicado;
+- release publicada com defeito: publique a correção com o número seguinte (por exemplo, `v0.2.2`). Um número de versão nunca se reaproveita.
 
 ### Testes de integração com certificado ICP-Brasil real
 
