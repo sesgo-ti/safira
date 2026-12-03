@@ -78,6 +78,26 @@ class SafiraCliSimulacaoTest {
     }
 
     @Test
+    void shouldSignWithTsaAndValidateWhenPkiDirHasSpaceAndAccent() throws Exception {
+        // como o "Application Support" do macOS; o acento cobre Linux e Windows com nomes em português
+        pki = diretorio.resolve("Application Support").resolve("PKI simulação");
+
+        Resultado assinada = Cli.executar("assinar", "--modo", "simulacao", "--pki-dir", pki.toString(),
+                "--bundle", bundle.toString(), "--provenance", provenance.toString(),
+                "--p12", pki.resolve("signatario.p12").toString(), "--alias", "signatario",
+                "--senha-arquivo", pki.resolve("senha.txt").toString(), "--estrategia", "tsa");
+
+        assertThat(assinada.out()).doesNotContain("CONFIG.TRUST-STORE-EMPTY");
+        assertThat(assinada.saida()).isEqualTo(CodigosDeSaida.SUCESSO);
+        Thread.sleep(2000); // validação B-T: referenceTimestamp posterior ao carimbo + accuracy
+
+        Resultado validada = validar(assinada.json(), bundle);
+
+        assertThat(validada.saida()).isEqualTo(CodigosDeSaida.SUCESSO);
+        assertThat(validada.codigo()).isEqualTo("VALIDATION.SUCCESS");
+    }
+
+    @Test
     void shouldFailStartupWhenConfigOmitsDssValidationFromPipeline() throws Exception {
         Resultado assinada = assinar("--senha-arquivo", pki.resolve("senha.txt").toString());
         Path semDss = Cli.escrever(diretorio.resolve("sem-dss.yml"), """

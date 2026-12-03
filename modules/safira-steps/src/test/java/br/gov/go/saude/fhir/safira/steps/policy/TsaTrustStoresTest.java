@@ -43,6 +43,26 @@ class TsaTrustStoresTest {
     }
 
     @Test
+    void shouldLoadFileUriWithEncodedSpaceAndAccentInPath(@TempDir Path dir) throws Exception {
+        PkiIcpSimulada pki = PkiIcpSimulada.criar();
+        Path pkiDir = Files.createDirectories(dir.resolve("PKI simulação").resolve("Application Support"));
+        Path file = writePem(pkiDir, pki.ac());
+        // forma gravada pelo simulador: URI com %20 e UTF-8 percent-encoded (ex.: file:///.../PKI%20simula%C3%A7%C3%A3o/...)
+        String reference = file.toUri().toString();
+        assertThat(reference).contains("%20").contains("%C3%A7");
+
+        assertThat(TsaTrustStores.load(reference)).containsExactly(pki.ac());
+    }
+
+    @Test
+    void shouldKeepAcceptingUnencodedFileReferenceWithSpaceAndAccent(@TempDir Path dir) throws Exception {
+        PkiIcpSimulada pki = PkiIcpSimulada.criar();
+        Path file = writePem(Files.createDirectories(dir.resolve("PKI simulação")), pki.ac());
+
+        assertThat(TsaTrustStores.load("file:" + file)).containsExactly(pki.ac());
+    }
+
+    @Test
     void shouldAcceptPlainPath(@TempDir Path dir) throws Exception {
         PkiIcpSimulada pki = PkiIcpSimulada.criar();
         Path file = writePem(dir, pki.ac());
