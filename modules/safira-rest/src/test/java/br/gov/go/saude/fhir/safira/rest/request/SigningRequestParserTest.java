@@ -73,6 +73,53 @@ class SigningRequestParserTest {
         assertThat(context.getCryptoMaterial()).isEqualTo(new CryptoMaterial.Pkcs12Material("AA==", "s", "a"));
     }
 
+    private static RequestParsingException parsingFailure(String material) {
+        try {
+            SigningRequestParser.parse(body(BUNDLE, "1790000000", material), OPS);
+        } catch (RequestParsingException e) {
+            return e;
+        }
+        throw new AssertionError("RequestParsingException esperada");
+    }
+
+    @Test
+    void shouldPointToUnknownFieldWhenPkcs12ContentBase64IsMissing() {
+        RequestParsingException e = parsingFailure(
+                "{\"type\":\"PKCS12\",\"content\":\"AA==\",\"password\":\"s\",\"alias\":\"a\"}");
+
+        assertThat(e.getCode()).isEqualTo(SignatureExceptionCode.FORMAT_BASE64_INVALID);
+        assertThat(e.getMessage()).isEqualTo("signerCryptoMaterial.contentBase64 ausente: informe o PKCS#12 em Base64"
+                + " nesse campo (campos de PKCS12: type, contentBase64, password, alias; não reconhecido: content).");
+    }
+
+    @Test
+    void shouldPointToUnknownFieldWhenPemPrivateKeyBase64IsMissing() {
+        RequestParsingException e = parsingFailure("{\"type\":\"PEM\",\"privateKey\":\"cGVt\"}");
+
+        assertThat(e.getCode()).isEqualTo(SignatureExceptionCode.FORMAT_BASE64_INVALID);
+        assertThat(e.getMessage()).isEqualTo("signerCryptoMaterial.privateKeyBase64 ausente: informe a chave privada PEM"
+                + " em Base64 nesse campo (campos de PEM: type, privateKeyBase64, password; não reconhecido: privateKey).");
+    }
+
+    @Test
+    void shouldRejectPkcs12ContentBase64ThatIsNotString() {
+        RequestParsingException e = parsingFailure(
+                "{\"type\":\"PKCS12\",\"contentBase64\":42,\"password\":\"s\"}");
+
+        assertThat(e.getCode()).isEqualTo(SignatureExceptionCode.FORMAT_BASE64_INVALID);
+        assertThat(e.getMessage()).isEqualTo("signerCryptoMaterial.contentBase64 deve ser uma string: informe o PKCS#12"
+                + " em Base64 nesse campo (campos de PKCS12: type, contentBase64, password, alias).");
+    }
+
+    @Test
+    void shouldIgnoreUnknownFieldWhenRequiredFieldIsPresent() {
+        String p12 = "{\"type\":\"PKCS12\",\"contentBase64\":\"AA==\",\"password\":\"s\",\"comentario\":\"x\"}";
+
+        SigningContext context = SigningRequestParser.parse(body(BUNDLE, "1790000000", p12), OPS);
+
+        assertThat(context.getCryptoMaterial()).isEqualTo(new CryptoMaterial.Pkcs12Material("AA==", "s", null));
+    }
+
     @Test
     void shouldRejectDuplicateMemberInRequest() {
         String duplicated = BUNDLE.replace("\"resourceType\":\"Bundle\"", "\"resourceType\":\"Bundle\",\"resourceType\":\"Bundle\"");

@@ -92,6 +92,21 @@ class SimulacaoSystemTest {
     }
 
     @Test
+    void shouldReturnFormatErrorNamingFieldWhenPkcs12ContentHasWrongName() throws Exception {
+        String body = SimulacaoPki.signingBody(SimulacaoPki.PKI.signatario(), GeradorPkiSimulada.ALIAS_SIGNATARIO,
+                Instant.now().getEpochSecond());
+        assertThat(body).containsOnlyOnce("\"contentBase64\"");
+
+        MvcResult result = enviar("/assinar", body.replace("\"contentBase64\"", "\"content\""));
+
+        assertThat(result.getResponse().getStatus()).isEqualTo(422);
+        JsonNode outcome = json(result);
+        assertThat(code(outcome)).isEqualTo("FORMAT.BASE64-INVALID");
+        assertThat(outcome.get("issue").get(0).get("diagnostics").asText())
+                .contains("signerCryptoMaterial.contentBase64 ausente").contains("não reconhecido: content");
+    }
+
+    @Test
     void shouldRejectSigningWhenSimulatedSignerIsRevoked() throws Exception {
         MvcResult result = enviar("/assinar", SimulacaoPki.signingBody(SimulacaoPki.PKI.revogado(),
                 GeradorPkiSimulada.ALIAS_REVOGADO, Instant.now().getEpochSecond()));
