@@ -71,7 +71,7 @@ O corpo tem limite de `safira.operational.security.max-bundle-size` + 4 MiB, con
 }
 ```
 
-`signerCryptoMaterial.type`: `PEM` (`privateKeyBase64`, `password` opcional) ou `PKCS12`. `referenceTimestamp` deve estar a no máximo 300 s do relógio do servidor. `strategy`: `iat` (JAdES-B-B) ou `tsa` (JAdES-B-T).
+`signerCryptoMaterial.type`: `PEM` (`privateKeyBase64`, `password` opcional) ou `PKCS12`. Sem o campo do conteúdo (`contentBase64` ou `privateKeyBase64`), ou com ele fora de string, a resposta é `422` com `FORMAT.BASE64-INVALID`, que nomeia o campo esperado e os não reconhecidos (ex.: `content`); campos desconhecidos ao lado dos esperados são ignorados. `referenceTimestamp` deve estar a no máximo 300 s do relógio do servidor. `strategy`: `iat` (JAdES-B-B) ou `tsa` (JAdES-B-T).
 
 Resposta `200` (`application/fhir+json`): `{"signature": <Signature>, "provenance": <cópia do Provenance com a assinatura>}`, também no modo simulação (o membro `simulacao` existe só na saída de `safira assinar`). Falhas: `413` (corpo acima do limite) ou `422` com `OperationOutcome` e o código do CodeSystem `situacao-excepcional-assinatura`.
 
@@ -132,11 +132,11 @@ As demais propriedades da biblioteca (rede, política de download, readiness) es
 
 Assina e valida pelo **mesmo pipeline** da política 0.2.0 (os steps não mudam) com uma PKI própria no lugar do acervo ICP-Brasil — para QA e para ferramentas externas (ex.: [hubsaude-cli](https://github.com/sesgo-ti/hubsaude-cli)) que não têm certificado ICP-Brasil.
 
-> **Assinaturas simuladas não têm validade jurídica ICP-Brasil.** O simulador é uma aplicação própria (`safira-simulador`, `SimuladorApplication`, perfil `simulador` com `application-simulador.yml` — o jar comum no classpath de outra aplicação não liga o modo) sobre o `safira-rest`, sem a icpbrasil-truststore: o `safira-app` (produção) e o `safira-rest` não dependem dele. Só a fonte de confiança muda (`FonteDeConfiancaSimulada`, geração = SHA-256 do conteúdo), com revogação e carimbo do tempo sem rede: fontes locais ou em memória, a TSA online nunca é usada e as fontes online de revogação do DSS ficam presas a um `DestinationGuard` que recusa todo destino. O startup registra um aviso `WARN`, o sucesso de `POST /validar` ganha a issue "SIMULAÇÃO — sem validade jurídica ICP-Brasil" e uma assinatura simulada é recusada (`CERT.NOT-ICP-BRASIL`) por qualquer Safira em modo normal.
+> **Assinaturas simuladas não têm validade jurídica ICP-Brasil.** O simulador é uma aplicação própria (`safira-simulador`, `SimuladorApplication`, perfil `simulador` com `application-simulador.yml` — o jar comum no classpath de outra aplicação não liga o modo) sobre o `safira-rest`, sem a icpbrasil-truststore: o `safira-app` (produção) e o `safira-rest` não dependem dele. Só a fonte de confiança muda (`FonteDeConfiancaSimulada`, geração = SHA-256 do conteúdo), com revogação e carimbo do tempo sem rede: fontes locais ou em memória, a TSA online nunca é usada e as fontes online de revogação do DSS ficam presas a um `DestinationGuard` que recusa todo destino. O startup registra um aviso `WARN`, o sucesso de `POST /validar` ganha a issue "SIMULAÇÃO — sem validade jurídica ICP-Brasil" e uma assinatura simulada é recusada (`CERT.NOT-ICP-BRASIL`) por qualquer Safira em modo normal. O aviso `Unable to load the alternative name. Reason : Invalid sequence length!` do EU DSS, que sai para todo certificado com otherName no SAN (simulado ou ICP-Brasil), fica em DEBUG: o SAN não está malformado e o Safira o lê por conta própria.
 
 A PKI simulada vem do `safira-testkit` (PKI factory do EU DSS): raiz e AC marcadas `SIMULACAO - SEM VALOR LEGAL`, signatário A3-like (CPF no `otherName`), signatário revogado e TSA. Há dois modos:
 
-- **PKI persistida** (padrão, sem âncoras configuradas): a PKI é gerada na primeira partida em `safira.simulador.diretorio` (`SAFIRA_SIMULADOR_DIRETORIO`, padrão `~/.safira-simulador/pki`) e **reutilizada** nas seguintes — mesmas raízes, então assinaturas feitas antes de um reinício continuam válidas. Revogação (OCSP e LCR) e carimbo do tempo vêm das fontes em memória da PKI carregada (as chaves da raiz, da AC e da TSA ficam em `autoridades.p12`) — a estratégia `tsa` (JAdES-B-T) funciona sem TSA externa, também depois do reinício. O revogado continua revogado; LCR e OCSP são emitidos a cada partida com validade curta (7 dias) e renovada.
+- **PKI persistida** (padrão, sem âncoras configuradas): a PKI é gerada na primeira partida em `safira.simulador.diretorio` (`SAFIRA_SIMULADOR_DIRETORIO`, padrão `~/.safira-simulador/pki`) e **reutilizada** nas seguintes — mesmas raízes, então assinaturas feitas antes de um reinício continuam válidas. Revogação (OCSP e LCR) e carimbo do tempo vêm das fontes em memória da PKI carregada (as chaves da raiz, da AC e da TSA ficam em `autoridades.p12`) — a estratégia `tsa` (JAdES-B-T) funciona sem TSA externa, também depois do reinício. O revogado continua revogado; LCR e OCSP são emitidos a cada partida com validade curta (7 dias) e renovada. O diretório pode ter espaço ou acento (ex.: `~/Library/Application Support/...` no macOS), também com `tsa`: as referências `file:` que o simulador grava são URIs (`%20`, UTF-8 percent-encoded) e são decodificadas; um `file:` que não é URI válida é lido como caminho literal.
 - **PKI em arquivos** (âncoras configuradas): raízes, ACs e LCRs locais pelas propriedades abaixo, por exemplo com o `application-simulacao.yml` do gerador avulso. Só `iat`: sem TSA em memória, a estratégia `tsa` é recusada com `TSA.UNAVAILABLE`, sem acessar a `tsa-url`.
 
 Conteúdo do diretório da PKI persistida:
@@ -194,9 +194,9 @@ curl -s localhost:8090/simulacao/pki | jq -c '{diretorio, issuerSha256, politica
 **2. Assinar** com o `signatario.p12` e a `senha.txt` do diretório (`strategy` `iat` ou `tsa`; exemplos de `Bundle` e `Provenance` em `modules/safira-rest/src/test/resources/examples/politica-0.2.0/`):
 
 ```bash
-D=/tmp/safira-sim; SENHA=$(cat $D/senha.txt); EX=modules/safira-rest/src/test/resources/examples/politica-0.2.0
-P12=$(base64 < $D/signatario.p12 | tr -d '\n')
-CERT=$(openssl pkcs12 -in $D/signatario.p12 -passin pass:$SENHA -nokeys -clcerts | openssl x509 -outform DER | base64 | tr -d '\n')
+D=/tmp/safira-sim; SENHA=$(cat "$D/senha.txt"); EX=modules/safira-rest/src/test/resources/examples/politica-0.2.0
+P12=$(base64 < "$D/signatario.p12" | tr -d '\n')
+CERT=$(openssl pkcs12 -in "$D/signatario.p12" -passin pass:"$SENHA" -nokeys -clcerts | openssl x509 -outform DER | base64 | tr -d '\n')
 jq -n --slurpfile b $EX/bundle.json --slurpfile p $EX/provenance.json --arg p12 "$P12" --arg senha "$SENHA" \
       --arg cert "$CERT" --argjson ts $(date +%s) \
   '{bundle:$b[0], provenance:$p[0],
