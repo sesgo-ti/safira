@@ -7,6 +7,8 @@ e o projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-12-05
+
 ### Corrigido
 
 - Trust store da TSA (`trust-store.reference`) com `file:` em forma de URI (`%20`, UTF-8 percent-encoded) passa a ser decodificado: a PKI simulada num diretório com espaço ou acento (ex.: `~/Library/Application Support` no macOS) deixava a estratégia `tsa` falhar com `CONFIG.TRUST-STORE-EMPTY` ("Trust store TSA ilegível"), na API e no `safira assinar --modo simulacao`. Um `file:` que não é URI válida (ex.: `file:/caminho com espaço`) continua lido como caminho literal.
