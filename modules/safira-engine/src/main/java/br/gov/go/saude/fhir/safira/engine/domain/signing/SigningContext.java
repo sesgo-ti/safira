@@ -36,6 +36,12 @@ public class SigningContext implements StepContext {
     JsonObject provenanceJson;
     Provenance provenance;
     CryptoMaterial cryptoMaterial;
+    /**
+     * Nomes dos campos recebidos em {@code signerCryptoMaterial} no corpo da API (vazio quando o material não vem
+     * de JSON): distinguem campo ausente de campo fora de string e apontam os nomes não reconhecidos.
+     */
+    @Singular("cryptoMaterialField")
+    List<String> cryptoMaterialFields;
     List<String> rawCertificateChain;
     Long referenceTimestamp;
     TimestampStrategy strategy;

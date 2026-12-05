@@ -36,10 +36,15 @@ public final class SigningRequestParser {
 
     public static SigningContext parse(String body, SafiraOperationalConfigProperties operationalConfig) {
         JsonObject root = RequestFields.root(body);
+        JsonObject bundle = RequestFields.object(root, "bundle", SignatureExceptionCode.FORMAT_BUNDLE_MALFORMED);
+        JsonObject provenance = RequestFields.object(root, "provenance", SignatureExceptionCode.FORMAT_PROVENANCE_INVALID);
+        JsonObject material = RequestFields.object(root, "signerCryptoMaterial", SignatureExceptionCode.CONFIG_MISSING_PARAMETER);
         return SigningContext.builder()
-                .bundleJson(RequestFields.object(root, "bundle", SignatureExceptionCode.FORMAT_BUNDLE_MALFORMED))
-                .provenanceJson(RequestFields.object(root, "provenance", SignatureExceptionCode.FORMAT_PROVENANCE_INVALID))
-                .cryptoMaterial(cryptoMaterial(root))
+                .bundleJson(bundle)
+                .provenanceJson(provenance)
+                .cryptoMaterial(cryptoMaterial(material))
+                // conteúdo ausente ou fora de string é recusado no crypto-signing, com estes nomes na mensagem
+                .cryptoMaterialFields(material.names())
                 .rawCertificateChain(certificateChain(root))
                 .referenceTimestamp(RequestFields.timestamp(root, "referenceTimestamp"))
                 .strategy(strategy(root.string("strategy").orElse(null)))
@@ -72,8 +77,7 @@ public final class SigningRequestParser {
         return List.copyOf(chain);
     }
 
-    private static CryptoMaterial cryptoMaterial(JsonObject root) {
-        JsonObject material = RequestFields.object(root, "signerCryptoMaterial", SignatureExceptionCode.CONFIG_MISSING_PARAMETER);
+    private static CryptoMaterial cryptoMaterial(JsonObject material) {
         String type = material.string("type").orElse("");
         return switch (type) {
             case "PEM" -> new CryptoMaterial.PemMaterial(

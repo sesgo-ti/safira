@@ -74,6 +74,25 @@ class SigningRequestParserTest {
     }
 
     @Test
+    void shouldKeepReceivedMaterialFieldNamesWhenContentFieldHasWrongName() {
+        String p12 = "{\"type\":\"PKCS12\",\"content\":\"AA==\",\"password\":\"s\",\"alias\":\"a\"}";
+
+        SigningContext context = SigningRequestParser.parse(body(BUNDLE, "1790000000", p12), OPS);
+
+        assertThat(context.getCryptoMaterial()).isEqualTo(new CryptoMaterial.Pkcs12Material(null, "s", "a"));
+        assertThat(context.getCryptoMaterialFields()).containsExactly("type", "content", "password", "alias");
+    }
+
+    @Test
+    void shouldIgnoreUnknownFieldWhenRequiredFieldIsPresent() {
+        String p12 = "{\"type\":\"PKCS12\",\"contentBase64\":\"AA==\",\"password\":\"s\",\"comentario\":\"x\"}";
+
+        SigningContext context = SigningRequestParser.parse(body(BUNDLE, "1790000000", p12), OPS);
+
+        assertThat(context.getCryptoMaterial()).isEqualTo(new CryptoMaterial.Pkcs12Material("AA==", "s", null));
+    }
+
+    @Test
     void shouldRejectDuplicateMemberInRequest() {
         String duplicated = BUNDLE.replace("\"resourceType\":\"Bundle\"", "\"resourceType\":\"Bundle\",\"resourceType\":\"Bundle\"");
 

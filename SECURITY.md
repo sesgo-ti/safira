@@ -4,7 +4,7 @@
 
 | Version | Supported |
 |---------|-----------|
-| 1.0.0-SNAPSHOT (development) | :white_check_mark: |
+| 0.2.2-SNAPSHOT (development) | :white_check_mark: |
 
 ## Reporting a Vulnerability
 

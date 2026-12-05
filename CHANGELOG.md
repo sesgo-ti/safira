@@ -7,6 +7,21 @@ e o projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR/).
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-12-05
+
+### Corrigido
+
+- Trust store da TSA (`trust-store.reference`) com `file:` em forma de URI (`%20`, UTF-8 percent-encoded) passa a ser decodificado: a PKI simulada num diretório com espaço ou acento (ex.: `~/Library/Application Support` no macOS) deixava a estratégia `tsa` falhar com `CONFIG.TRUST-STORE-EMPTY` ("Trust store TSA ilegível"), na API e no `safira assinar --modo simulacao`. Um `file:` que não é URI válida (ex.: `file:/caminho com espaço`) continua lido como caminho literal.
+- `Provenance.target.reference` e `Bundle.entry.fullUrl` recusados dizem o motivo: forma fora de `urn:uuid:`, letras maiúsculas ou UUID sem versão 1 a 8 ou sem a variante da RFC 4122 (o UUID nulo caía na mensagem de "minúsculas", embora já estivesse em minúsculas). Os códigos (`FORMAT.PROVENANCE-TARGET-INVALID`, `FORMAT.BUNDLE-MALFORMED`) não mudam.
+- `POST /assinar` sem o conteúdo do material (`signerCryptoMaterial.contentBase64` no `PKCS12`, `privateKeyBase64` no `PEM`) responde `CONFIG.MISSING-PARAMETER` com o campo esperado e os não reconhecidos (ex.: `content`), e com o campo fora de string (número, `null`, objeto, lista), `FORMAT.BASE64-INVALID`, em vez de `CRYPTO.KEY-INACCESSIBLE`, que sugeria senha ou arquivo errados. A conferência fica no `crypto-signing`, onde a carga da chave falhava: os demais erros (política, timestamp, `strategy`, senha, conteúdo FHIR, cadeia) mantêm a precedência. Campos desconhecidos ao lado dos esperados continuam ignorados.
+- O aviso `Unable to load the alternative name. Reason : Invalid sequence length!` do EU DSS, registrado a cada certificado com otherName no SAN (e-CPF/e-CNPJ, real ou simulado), passa a DEBUG: o JDK 19+ entrega o otherName com quatro itens e o DSS espera dois; o SAN não está malformado e o Safira o lê por conta própria. Os demais avisos do DSS seguem como estão.
+
+### Alterado
+
+- Um `file:` do trust store da TSA que é URI válida e tem `%XX` literal no nome do arquivo passa a ser decodificado (`file:/etc/tsa%41.pem` lê `/etc/tsaA.pem`); para manter o `%`, escreva `%25`.
+
+## [0.2.1] - 2026-12-03
+
 ### Adicionado
 
 - Política de assinatura `https://fhir.saude.go.gov.br/r4/seguranca/assinatura/politica/0.2.0` como única versão implementada (IG seguranca SES-GO 0.2.0), com pipelines de assinatura e de validação.
