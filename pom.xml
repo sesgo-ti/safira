@@ -65,7 +65,7 @@
         <dss.version>6.5</dss.version>
         <icpbrasil-truststore.version>0.0.3</icpbrasil-truststore.version>
         <netty.version>4.2.21.Final</netty.version>
-        <vavr.version>0.10.4</vavr.version>
+        <vavr.version>1.1.0</vavr.version>
         <archunit.version>1.5.1</archunit.version>
         <picocli.version>4.7.7</picocli.version>
 
